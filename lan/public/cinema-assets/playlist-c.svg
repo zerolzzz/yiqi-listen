@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+  <!-- 歌单占位 C · 网格波浪（夜黑） -->
+  <defs><clipPath id="c"><rect width="300" height="300" rx="12"/></clipPath></defs>
+  <g clip-path="url(#c)">
+    <rect width="300" height="300" fill="#141414"/>
+    <g stroke="#FFFFFF" stroke-width="1" opacity=".16">
+      <path d="M50 0 V300 M100 0 V300 M150 0 V300 M200 0 V300 M250 0 V300"/>
+      <path d="M0 50 H300 M0 100 H300 M0 150 H300 M0 200 H300 M0 250 H300"/>
+    </g>
+    <path d="M0 196 Q75 128 150 196 T300 196" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity=".62"/>
+    <circle cx="224" cy="78" r="26" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity=".62"/>
+  </g>
+</svg>

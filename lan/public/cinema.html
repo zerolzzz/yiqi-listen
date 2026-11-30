@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>一起听 · 影院版</title>
+<script>
+/* 宿主带 ?wco=1 打开时（electron-app 的 titleBarOverlay：真·原生标题栏），
+   Windows 会把最小化/最大化/关闭画在页面右上角 138px 宽的区域里，
+   顶栏要给它们让位。这里同步打 class，早于样式表生效，避免首帧顶栏「缩一下」。*/
+if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("wco");
+</script>
+<link rel="stylesheet" href="/cinema.css?v=20261130-r46">
+<link rel="icon" type="image/svg+xml" href="/cinema-assets/logo-mark.svg?v=20261130-r46">
+</head>
+<body>
+<audio id="audio" autoplay></audio>
+
+<div class="tv" id="tv">
+  <!-- ── 动态背景（照搬 TV 大屏那套：模糊封面幕布 + 光斑 + 粒子星河 + 压暗 veil） ──
+        批注：背景要像 TV 大屏那样动起来；整窗铺满，不再留两条黑边。 -->
+  <div class="stage" aria-hidden="true">
+    <div class="stage-media"><div class="media-layer" id="stageLayer"></div></div>
+    <div class="stage-glow"></div>
+    <canvas class="star-canvas" id="starCanvas"></canvas>
+    <div class="stage-veil"></div>
+  </div>
+
+  <!-- ── 功能按钮（v22）：原来贴右缘竖排一条，现在横排放进左栏底部、
+       控制键上方；右缘整条让给「歌词翻译」竖轨（.trans-rail） ── -->
+
+  <!-- 菜单贴着左栏的「功能」按钮向上展开（位置由 cinema.js 按按钮实际位置算） -->
+  <div class="quick-menu hidden" id="quickMenu" role="menu" aria-label="设置与功能菜单">
+    <div class="quick-menu-title">设置与功能</div>
+    <button type="button" role="menuitem" data-menu="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.3 4.3l1.7 1.7M18 18l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.3 19.7 6 18M18 6l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>设置面板</span></button>
+    <div class="qm-sep" aria-hidden="true"></div>
+    <button type="button" role="menuitem" data-menu="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 16l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>搜索点歌</span></button>
+    <button type="button" role="menuitem" data-menu="queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h16M4 16h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M17.5 14v6m0 0-2.4-2.4m2.4 2.4 2.4-2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>播放队列</span></button>
+    <button type="button" role="menuitem" data-menu="history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 7.6V12l3.2 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>最近播放</span></button>
+    <button type="button" role="menuitem" data-menu="chart"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>本地歌曲与音源</span></button>
+    <div class="qm-sep" aria-hidden="true"></div>
+    <button type="button" role="menuitem" data-menu="immersive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v11H3zM8 19h8M12 16v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>TV 沉浸模式</span></button>
+    <button type="button" role="menuitem" data-menu="theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg><span>黑白模式互换</span></button>
+    <button type="button" role="menuitem" data-menu="lyrics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h10M5 16h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>桌面歌词</span></button>
+    <button type="button" role="menuitem" data-menu="topmost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>窗口置顶</span></button>
+    <div class="qm-sep" aria-hidden="true"></div>
+    <button type="button" role="menuitem" data-menu="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 4H6a2 2 0 0 0-2 2v10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>复制访客地址</span></button>
+    <button type="button" role="menuitem" data-menu="admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-3 8.2-7 9.5-4-1.3-7-5.1-7-9.5V6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span>控制室</span></button>
+    <button type="button" role="menuitem" data-menu="classic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9.5h18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>经典界面</span></button>
+  </div>
+
+  <!-- ── 歌曲 / 歌词行右键菜单（v32）：位置由 cinema.js 按鼠标坐标算，贴边收起 ── -->
+  <div class="song-ctx hidden" id="songCtx" role="menu" aria-label="歌曲操作"></div>
+
+  <!-- ── 顶栏（全窗口只留这一条栏：品牌 → 导航分组 → 设置/账户） ── -->
+  <header class="topbar">
+    <div class="brand"><img class="note" src="/cinema-assets/logo-mark.svg?v=20261130-r46" alt=""><b>一起听</b></div>
+    <nav class="nav" id="nav">
+      <button class="pill on focus" data-panel="home">推荐</button>
+      <button class="pill" data-panel="plaza">我的收藏</button>
+      <button class="pill" data-panel="chart">本地歌曲</button>
+      <button class="pill" data-panel="queue">队列</button>
+      <button class="pill" data-panel="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>搜索</button>
+    </nav>
+    <div class="topright">
+      <!-- 有新版本时出现：只在检查到更高版本号才显示，平时完全不占位 -->
+      <button class="update-pill" id="updatePill" type="button" title="有新版本可用，点击下载" hidden>
+        <span class="update-dot" aria-hidden="true"></span><b id="updatePillText">新版</b>
+      </button>
+      <!-- v35 · 黑白模式图标回到顶栏右上角（齿轮左边）：月亮=当前深色，太阳=当前纸白，
+           点一下互换。图标跟齿轮完全同规格（30x30、18px、stroke 1.7），不另外做底。 -->
+      <button class="gear" id="btnTheme" title="切换黑白模式（纸白反相）" aria-label="切换黑白模式">
+        <svg viewBox="0 0 24 24" id="themeIcon" aria-hidden="true"><path d="M20.6 14.6A8.6 8.6 0 1 1 9.4 3.4a6.9 6.9 0 0 0 11.2 11.2z"/></svg>
+      </button>
+      <button class="gear" id="btnSettings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.88 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.66 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.66a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15.14 4.66a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.34 9v.1a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.03z"/></svg></button>
+      <button class="user" id="btnUser" title="账户与房间" aria-haspopup="dialog">
+        <span class="user-badge">
+          <span class="avatar" id="userAvatar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.2"/><path d="M12 17v4M9 21h6"/><path d="M10.3 8.2v4.6l4-2.3z" fill="currentColor" stroke="none"/></svg></span>
+        </span>
+        <span class="user-meta"><b id="userName">播放主机</b><i id="userRole">本机 · 在线</i></span>
+        <svg class="user-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <!-- 窗口按钮：Electron 桌面版是 frameless 窗口（frame:false），这三个键就是系统标题栏
+         的那三个按钮，位置、尺寸、悬停色都照 Windows 10/11 的规格画。浏览器里不带 wco，
+         整组隐藏。 -->
+    <div class="win-ctl" id="winCtl">
+      <button class="wc" id="winMin" type="button" title="最小化" aria-label="最小化"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
+      <button class="wc" id="winMax" type="button" title="最大化" aria-label="最大化"><svg viewBox="0 0 10 10" aria-hidden="true" class="g-max"><path d="M0.5 0.5h9v9h-9z"/></svg><svg viewBox="0 0 10 10" aria-hidden="true" class="g-restore"><path d="M2.5 0.5h7v7"/><path d="M0.5 2.5h7v7h-7z"/></svg></button>
+      <button class="wc close" id="winClose" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- ── 左：封面 + 封面底下就是歌名/歌手 → 进度条 → 上一首/播放暂停/下一首 ──
+          批注：进度条和三个控制键按之前的方式放回封面下方，不要吊在右边。
+          v10：整列从上到下铺满，不留大片空白。 -->
+    <section class="left">
+      <div class="coverwrap">
+        <div class="cover" id="cover"><img src="/cinema-assets/cover-default.svg?v=20261130-r46" alt=""></div>
+        <!-- AI 寄语：点播歌曲开播后先占满封面区、封面暂藏，约 15 秒淡出后露出封面；自动播放的歌不出现 -->
+        <div class="blessing" id="blessing" aria-live="polite"></div>
+      </div>
+      <!-- 保留 100 根波形节点：播放进度巡检/兼容旧逻辑仍可用，视觉上隐藏 -->
+      <div class="wave hidden" id="wave"></div>
+      <div class="now-info">
+        <div class="now-title-row">
+          <b id="trackTitle">等待播放</b>
+        </div>
+        <div class="now-artist" id="trackArtist">用下方「菜单」里的搜索点一首歌</div>
+      </div>
+      <div class="now-progress">
+        <div class="progress" id="progress" title="点击跳转（需管理员开启进度拖动）"><i id="progressFill"></i></div>
+        <div class="times"><span id="timeNow">00:00</span><span id="timeTotal">00:00</span></div>
+      </div>
+      <!-- v34 · 功能行改成三枚文字胶囊：图标语义全靠猜（尤其「桌面歌词」那个三横线，
+           看着像排版对齐），直接写字一眼懂；黑白模式已挪进「设置 → 窗口 → 纸白模式」，
+           这里不再重复占位，三枚等高等圆角、gap 均匀，不再挤成一团。 -->
+      <div class="ext-row" id="extBar" role="toolbar" aria-label="功能按钮">
+        <button class="ext-btn immersive" id="tbImmersive" title="进入 TV 大屏沉浸模式（Esc 或再点一次退出）">沉浸</button>
+        <button class="ext-btn" id="tbMenu" title="设置与功能菜单" aria-haspopup="true" aria-expanded="false">菜单</button>
+        <button class="ext-btn" id="tbLyrics" title="开关桌面歌词（独立小窗，可拖到屏幕任意位置）">桌面歌词</button>
+      </div>
+      <div class="now-controls">
+        <!-- 播放模式：点一下循环切换 顺序 → 列表循环 → 单曲 → 随机。
+             放在最左边是因为它影响「下一首放什么」，跟切歌是一组心智。 -->
+        <button class="mbtn" id="btnMode" type="button" title="播放模式：顺序播放" aria-label="切换播放模式">
+          <svg viewBox="0 0 24 24" id="modeIcon" aria-hidden="true"><path d="M4 7h13M4 12h13M4 17h9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button class="rbtn replay" id="btnPrev" title="重播当前歌曲" aria-label="重播当前歌曲"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.3h-4.3"/></svg></button>
+        <button class="rbtn play" id="btnPlay" title="播放 / 暂停" aria-label="播放或暂停"><svg viewBox="0 0 24 24" id="playIcon"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg></button>
+        <button class="rbtn" id="btnNext" title="下一首" aria-label="下一首"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5.6 14.2 12 5 18.4z"/></svg></button>
+        <!-- 音量：点开是横向滑块；鼠标悬在图标上滚轮也能直接调 -->
+        <button class="mbtn" id="btnVolume" type="button" title="音量" aria-label="音量" aria-haspopup="true" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9.5h3l4.5-3.4v11.8L8 14.5H5z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path id="volWave" d="M16 9a4 4 0 0 1 0 6M18.6 6.6a7.6 7.6 0 0 1 0 10.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <div class="vol-pop hidden" id="volPop" role="group" aria-label="音量调节">
+          <input type="range" id="volRange" min="0" max="100" step="1" value="80" aria-label="音量">
+          <b id="volValue">80</b>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 右：发现音乐（整块区域全给歌单，公告栏 / hero 已删） ──
+          批注：右边不要公告栏了，全部拿来显示歌单；照「发现音乐」式网格排，
+          歌单多到一屏放不下就滚轮往下滚。 -->
+    <section class="right">
+      <div class="discover">
+        <div class="discover-head">
+          <div class="discover-title">
+            <h2>发现音乐</h2>
+          </div>
+          <!-- 常驻搜索：标题行右侧那块空档放一个搜索框，回车直接跳到「搜索点歌」并按词搜 -->
+          <form class="discover-search" id="discoverSearch" role="search">
+            <svg class="ds-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+            <input id="discoverSearchInput" type="search" autocomplete="off" aria-label="搜索歌曲或歌手"
+                   placeholder="搜索歌曲 / 歌手，回车直接点歌">
+            <button class="ds-btn" type="submit">搜索</button>
+          </form>
+          <div class="discover-tabs" id="discoverTabs" role="tablist" aria-label="发现音乐分类">
+            <button class="on" data-discover="plaza" role="tab" aria-selected="true">歌单</button>
+            <button data-discover="local" role="tab" aria-selected="false">本地歌曲</button>
+          </div>
+          <button class="more" id="btnRefreshPlaza" title="换一批歌单">换一批</button>
+        </div>
+        <!-- v12 · 平台分类：只看某个平台的歌单 / 榜单（CeruMusic 式分类条） -->
+        <div class="pl-filters" id="plFilters" role="tablist" aria-label="按平台分类">
+          <button type="button" class="pf on" data-platform="all" role="tab" aria-selected="true">全部</button>
+          <button type="button" class="pf" data-platform="tx" role="tab" aria-selected="false">QQ音乐</button>
+          <button type="button" class="pf" data-platform="wy" role="tab" aria-selected="false">网易云</button>
+          <button type="button" class="pf" data-platform="kg" role="tab" aria-selected="false">酷狗</button>
+          <button type="button" class="pf" data-platform="kw" role="tab" aria-selected="false">酷我</button>
+          <button type="button" class="pf" data-platform="mg" role="tab" aria-selected="false">咪咕</button>
+        </div>
+        <div class="discover-meta" id="queueMeta">各平台用户自制歌单 · 一键导入队列</div>
+      </div>
+      <div class="cards pl-card" id="cards">
+        <div class="card pl" data-empty="1" role="button" tabindex="0">
+          <div class="pl-art"><img src="/cinema-assets/playlist-a.svg" alt=""><span class="pl-badge">歌单</span></div>
+          <div class="card-cap"><b>正在读取歌单…</b><span>点这里重试，或直接搜索点歌</span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ── 右缘歌词翻译竖轨（v22）：原外置功能条的位置整条让出来，
+       放当前句「外语歌词翻译的中文」。横排一行、换句渐入渐出，
+       字体/字色/辉光与底栏流光共用同一套设置。
+       v31.1：纯音乐时显示竖排铭文「纯音乐 · 请欣赏」；
+       v31.2：没译文不再降级卷轴（底栏已有大字歌词，重复），直接留白。 ── -->
+  <aside class="trans-rail" id="transRail" aria-label="歌词翻译">
+    <span class="trans-line"></span>
+  </aside>
+
+  <!-- ── 底部：和网页端一致的滚动歌词带（滚动轨道 + 上下渐隐，逐句平滑上移） ──
+        批注：底栏这么宽，长句就该铺满整行；没放歌时占位句要居中，别被渐隐裁掉。 -->
+  <footer class="lyric-dock" id="lyricDock" aria-label="滚动歌词">
+    <div class="dock-deco" aria-hidden="true">
+      <i class="deco-glow"></i>
+      <i class="deco-rings"></i>
+      <i class="deco-rule"></i>
+    </div>
+    <div class="lyrics-view" id="lyricsView">
+      <!-- 待机不显示任何提示文字：空轨道即可，播放后由 JS 填充 -->
+      <div class="lyrics-track is-single" id="lyricsTrack"></div>
+    </div>
+  </footer>
+
+  <!-- ── 浮层：搜索 ── -->
+  <div class="sheet hidden" id="panelSearch">
+    <div class="sheet-head">
+      <h3>搜索点歌</h3>
+      <span class="sheet-sub">结果直接加入房间队列</span>
+      <button class="sheet-x" data-close="panelSearch" aria-label="关闭">✕</button>
+    </div>
+    <div class="search-zones" id="searchZones" role="tablist" aria-label="搜索分区">
+      <button type="button" class="sz on" data-zone="music" role="tab" aria-selected="true">音乐平台</button>
+      <button type="button" class="sz" data-zone="bili" role="tab" aria-selected="false">哔哩哔哩</button>
+      <span class="sz-hint" id="searchZoneHint">QQ / 网易云 / 酷我 / 酷狗 / 咪咕 合并搜索</span>
+    </div>
+    <form class="searchbar" id="searchForm">
+      <input id="searchInput" type="search" placeholder="歌名 / 歌手，例如：我落泪情绪零碎 周杰伦" autocomplete="off">
+      <select id="searchPlatform" aria-label="音源平台">
+        <option value="all">全部平台</option><option value="tx">QQ音乐</option><option value="wy">网易云</option>
+        <option value="kw">酷我</option><option value="kg">酷狗</option><option value="mg">咪咕</option>
+      </select>
+      <button type="submit" class="primary">搜索</button>
+    </form>
+    <!-- 搜索历史：v31.4 从下拉浮层改成内联区块——浮层会把已搜到的点歌结果
+         盖住，聚会里下一个人对不上刚才的结果。现在展开时把结果往下推。 -->
+    <div class="search-history hidden" id="searchHistory" role="listbox" aria-label="搜索历史"></div>
+    <div class="sheet-body results" id="searchResults"><div class="empty">输入歌名，回车开始搜索</div></div>
+  </div>
+
+  <!-- ── 浮层：队列 ── -->
+  <div class="sheet hidden" id="panelQueue">
+    <div class="sheet-head">
+      <h3 id="queueTitle">房间队列</h3>
+      <span class="sheet-sub" id="queueSub">按置顶与优先级排序</span>
+      <button class="sheet-x" data-close="panelQueue" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body" id="queueList"></div>
+  </div>
+
+  <!-- ── 浮层：歌单详情（点开首页的歌单卡就在这里看曲目） ── -->
+  <div class="sheet hidden" id="panelPlaylist">
+    <div class="sheet-head">
+      <h3 id="plTitle">歌单详情</h3>
+      <span class="sheet-sub" id="plSub">—</span>
+      <button class="pl-fav-head" id="plFav" type="button" title="收藏这张歌单">♡ 收藏歌单</button>
+      <button class="pl-all ghost hidden" id="plRemoveAdded" type="button" title="从「导入的歌单」里移除">移除这个歌单</button>
+      <button class="pl-all ghost hidden" id="plRename" type="button" title="给这个自建歌单改名">重命名</button>
+      <button class="pl-all ghost hidden" id="plDelete" type="button" title="删除这个自建歌单">删除</button>
+      <button class="pl-all" id="plImportAll" type="button">全部导入队列</button>
+      <button class="sheet-x" data-close="panelPlaylist" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body" id="plBody"></div>
+  </div>
+
+  <!-- ── 浮层：最近播放（数据早就在库里，这里只是把它显示出来） ── -->
+  <div class="sheet hidden" id="panelHistory">
+    <div class="sheet-head">
+      <h3>最近播放</h3>
+      <span class="sheet-sub" id="historySub">房间里放过的歌 · 同一首只算一条</span>
+      <button class="pl-all" id="historyReload" type="button">刷新</button>
+      <button class="sheet-x" data-close="panelHistory" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body" id="historyBody"></div>
+  </div>
+
+
+  <!-- ── 浮层：我的收藏（收藏的歌单 + 喜欢的音乐 + 自己加的歌单） ── -->
+  <div class="sheet hidden" id="panelPlaza">
+    <div class="sheet-head">
+      <h3>我的收藏</h3>
+      <span class="sheet-sub" id="plazaSub">收藏的歌单 · 喜欢的音乐</span>
+      <button class="pl-all" id="plazaTabPls" type="button">收藏歌单</button>
+      <button class="pl-all ghost" id="plazaTabSongs" type="button">喜欢的音乐</button>
+      <button class="pl-all ghost" id="plazaTabLists" type="button">自建歌单</button>
+      <button class="pl-all ghost" id="plazaTabAdded" type="button">导入的歌单</button>
+      <button class="sheet-x" data-close="panelPlaza" aria-label="关闭">✕</button>
+    </div>
+    <div class="fav-add hidden" id="favAddWrap">
+      <form class="fav-add-form" id="favAddForm">
+        <input id="favAddUrl" type="text" autocomplete="off" spellcheck="false"
+               placeholder="粘贴歌单分享链接：网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕，如 https://music.163.com/playlist?id=…">
+        <button class="primary" type="submit" id="favAddBtn">＋ 添加歌单</button>
+      </form>
+      <div class="fav-add-tip" id="favAddTip">加过的歌单会一直留在这台电脑上，点开就能整张导入队列。</div>
+    </div>
+    <div class="sheet-body" id="plazaBody"></div>
+  </div>
+
+  <!-- ── 浮层：本地歌曲（扫主机的音乐下载目录，不再挂平台榜单） ── -->
+  <div class="sheet hidden" id="panelChart">
+    <div class="sheet-head">
+      <h3>本地歌曲与音源</h3>
+      <span class="sheet-sub">主机「音乐下载目录」里已有的歌 · 点一下就能入队</span>
+      <button class="sheet-x" data-close="panelChart" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body" id="chartBody"></div>
+  </div>
+
+  <!-- ── 浮层：下载（按音源实际能给的档位列出来，没有的档位不出现） ── -->
+  <div class="sheet narrow hidden" id="panelDownload">
+    <div class="sheet-head">
+      <h3 id="dlTitle">下载</h3>
+      <span class="sheet-sub" id="dlSub">选择音质下载到本机</span>
+      <button class="sheet-x" data-close="panelDownload" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body dl-body">
+      <div class="dl-song">
+        <div class="dl-cover" id="dlCover">♪</div>
+        <div class="dl-info"><b id="dlSongTitle">—</b><span id="dlSongMeta">—</span></div>
+      </div>
+      <div class="quality-list" id="dlQualities"><div class="empty">正在读取可用音质…</div></div>
+      <div class="dl-foot"><span id="dlDir">下载到 —</span><button class="ghost" type="button" id="dlChangeDir">改目录</button></div>
+    </div>
+  </div>
+
+  <!-- ── 浮层：设置（v25）左栏分类导航 + 右栏分页内容，照大厂播放器的设置窗排法 ── -->
+  <div class="sheet narrow setup-sheet hidden" id="panelSettings">
+    <div class="sheet-head">
+      <h3>设置</h3>
+      <span class="sheet-sub">房间 · 播放 · 流光歌词 · 歌词翻译 · AI 寄语 · 通用 · 快捷键 · 窗口 · 下载 · 关于</span>
+      <button class="sheet-x" data-close="panelSettings" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body setup">
+      <nav class="setup-nav" id="setupNav" aria-label="设置分类">
+        <button type="button" data-pane="room" class="on">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span>房间</span>
+        </button>
+        <button type="button" data-pane="play">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.4 8.6 16 12l-5.6 3.4z" fill="currentColor"/></svg>
+          <span>播放</span>
+        </button>
+        <button type="button" data-pane="general">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="7" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="10" cy="12" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="18" cy="17" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>通用</span>
+        </button>
+        <button type="button" data-pane="keys">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.6" y="6.4" width="18.8" height="11.2" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.2 10h1.4M9.6 10h1.4M13 10h1.4M16.4 10h1.4M6.2 13.4h1.4M9.6 13.4h1.4M13 13.4h1.4M16.4 13.4h1.4M8.4 16h7.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>快捷键</span>
+        </button>
+        <button type="button" data-pane="lyric">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h10M5 16h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="18.5" cy="15" r="1.6" fill="currentColor"/></svg>
+          <span>流光歌词</span>
+        </button>
+        <button type="button" data-pane="trans">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.8 12h16.4M12 3.8c4.4 4.6 4.4 11.8 0 16.4M12 3.8c-4.4 4.6-4.4 11.8 0 16.4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span>歌词翻译</span>
+        </button>
+        <button type="button" data-pane="blessing">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 9.8 8.8 4 9.4l4.3 4.1-1.1 5.7 4.8-2.7 4.8 2.7-1.1-5.7L20 9.4l-5.8-.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>AI 寄语</span>
+        </button>
+        <button type="button" data-pane="window">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9.4h18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>窗口</span>
+        </button>
+        <button type="button" data-pane="download">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-3.6-3.6M12 14l3.6-3.6M5 18h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>下载</span>
+        </button>
+        <button type="button" data-pane="about">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 10.6v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="7.7" r="1.05" fill="currentColor"/></svg>
+          <span>关于</span>
+        </button>
+      </nav>
+      <div class="setup-panes" id="setupPanes">
+
+        <!-- 房间 -->
+        <section class="set-pane on" data-pane="room">
+          <div class="set-group">
+            <div class="set-label">房间信息</div>
+            <div class="set-card">
+              <div class="set-row"><span>房间名</span><b id="setRoom">—</b></div>
+              <div class="set-row"><span>播放音源</span><b id="setSource">—</b></div>
+              <div class="set-row"><span>访客地址</span><b class="mono" id="setLan">—</b></div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">快捷入口</div>
+            <div class="set-actions">
+              <button type="button" id="btnCopyAddress">复制访客地址</button>
+              <button type="button" id="btnOpenAdmin">打开控制室</button>
+              <button type="button" class="ghost" id="btnOpenClassic">经典界面</button>
+            </div>
+            <div class="set-note">把访客地址发给一起听歌的人，手机或电脑打开就能点歌；控制室要管理员账号才能进，正在播放的歌不会中断。</div>
+          </div>
+        </section>
+
+        <!-- 播放 -->
+        <section class="set-pane" data-pane="play">
+          <div class="set-group">
+            <div class="set-label">音质</div>
+            <div class="set-seg six" id="setQuality">
+              <button type="button" data-quality="master"><b>超清母带</b><i>MASTER</i></button>
+              <button type="button" data-quality="atmos_plus"><b>全景增强</b><i>ATMOS_PLUS</i></button>
+              <button type="button" data-quality="atmos"><b>全景环绕</b><i>ATMOS</i></button>
+              <button type="button" data-quality="flac"><b>无损</b><i>FLAC</i></button>
+              <button type="button" data-quality="320k"><b>超高</b><i>320K</i></button>
+              <button type="button" data-quality="128k"><b>标准</b><i>128K</i></button>
+            </div>
+            <div class="set-note" id="setQualityNote">默认超清母带，网络卡顿时自动往下退一档；音源没有的档位会自动跳过</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">播放模式</div>
+            <div class="set-seg four" id="setPlayMode">
+              <button type="button" data-mode="order"><b>顺序</b><i>播完就停</i></button>
+              <button type="button" data-mode="repeat"><b>列表循环</b><i>从头再来</i></button>
+              <button type="button" data-mode="repeat-one"><b>单曲</b><i>一直循环</i></button>
+              <button type="button" data-mode="shuffle"><b>随机</b><i>打乱顺序</i></button>
+            </div>
+            <div class="set-note" id="setPlayModeNote">顺序播放：按点歌先后往下放，队列空了就停下（开了随机热门则接着播热门）。列表循环会把本轮播过的歌重新排回队列。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">音量</div>
+            <div class="set-card">
+              <div class="set-row col"><span>播放主机音量 <b class="set-hint" id="setVolumeText">80%</b></span>
+                <input class="set-range" type="range" id="setVolume" min="0" max="100" step="1" value="80" aria-label="播放主机音量">
+              </div>
+            </div>
+            <div class="set-note">这个音量作用于正在出声的那台机器。手机上也能调，调的是主机的音量，不是手机的。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">睡眠定时</div>
+            <div class="set-seg four" id="setSleep">
+              <button type="button" data-sleep="0"><b>关闭</b><i>不自动停</i></button>
+              <button type="button" data-sleep="15"><b>15 分钟</b><i>打个盹</i></button>
+              <button type="button" data-sleep="30"><b>30 分钟</b><i>听完这张</i></button>
+              <button type="button" data-sleep="60"><b>60 分钟</b><i>放到睡着</i></button>
+            </div>
+            <div class="set-note" id="setSleepNote">到点只暂停播放，不退出程序、不关电脑。放在客厅当背景声时用得上。</div>
+          </div>
+        </section>
+
+        <!-- 通用 -->
+        <section class="set-pane" data-pane="general">
+          <div class="set-group" id="groupLaunch">
+            <div class="set-label">启动与关闭</div>
+            <div class="set-card">
+              <label class="set-toggle" id="rowAutoLaunch"><span>开机自动启动</span><input type="checkbox" id="setAutoLaunch"><i></i></label>
+              <label class="set-toggle" id="rowCloseTray"><span>关闭窗口时收进托盘</span><input type="checkbox" id="setCloseTray"><i></i></label>
+            </div>
+            <div class="set-note" id="setLaunchNote">关掉窗口只是把窗口收进托盘，歌照放、房间照在，手机端不受影响；真要退出用托盘右键里的「退出 一起听」。托盘建不出来的时候会自动退回原来的退出确认框，不会把窗口藏丢。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">播放时</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>阻止电脑睡眠和息屏</span><input type="checkbox" id="setKeepAwake"><i></i></label>
+            </div>
+            <div class="set-note" id="setKeepAwakeNote">一起听经常一放就是一晚上，电脑一睡歌就断了，手机和电视那头跟着黑屏。只在你放歌的时候生效，暂停或停止会自动松开，不会让电脑一直醒着。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">界面缩放</div>
+            <div class="set-seg five" id="setUiScale">
+              <button type="button" data-scale="0.8">80%</button>
+              <button type="button" data-scale="0.9">90%</button>
+              <button type="button" data-scale="1">100%</button>
+              <button type="button" data-scale="1.1">110%</button>
+              <button type="button" data-scale="1.25">125%</button>
+            </div>
+            <div class="set-note">字小看不清就放大一档，笔记本小屏放大会挤，按自己屏幕调。缩放只影响这台播放主机，手机端的字号是另一套。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">恢复</div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnResetLook">恢复默认外观</button>
+              <button type="button" class="ghost" id="btnResetAllPrefs">清空本机偏好</button>
+            </div>
+            <div class="set-note">「恢复默认外观」只把流光歌词、歌词翻译、缩放调回出厂值；「清空本机偏好」连窗口位置、下载目录一起忘掉。房间里的歌、队列、收藏都在服务器上，这两个按钮都不会动它们。</div>
+          </div>
+        </section>
+
+        <!-- 快捷键 -->
+        <section class="set-pane" data-pane="keys">
+          <div class="set-group">
+            <div class="set-label">键盘快捷键</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>启用快捷键</span><input type="checkbox" id="setHotkeys"><i></i></label>
+            </div>
+            <div class="set-note">在搜索框、改歌单名这类输入框里打字时快捷键自动让路，不会把空格吃掉。方向和空格只在本窗口有焦点时生效，切到别的程序不会误触。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">按键对照</div>
+            <div class="keys-table" id="keysTable"></div>
+            <div class="set-note">Esc 是全局的，浮层、控制室、沉浸模式都靠它一层层往回退，关不掉时会先退一层而不是直接全关。</div>
+          </div>
+        </section>
+
+        <!-- 流光歌词 -->
+        <section class="set-pane" data-pane="lyric">
+          <div class="set-group">
+            <div class="set-label">底栏流光歌词</div>
+            <div class="set-row col"><span>字号</span>
+              <div class="set-seg" id="setLyricSize">
+                <button type="button" data-size="small">小</button>
+                <button type="button" data-size="normal">标准</button>
+                <button type="button" data-size="large">大</button>
+                <button type="button" data-size="huge">特大</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>字距</span>
+              <div class="set-seg" id="setLyricTrack">
+                <button type="button" data-track="tight">紧凑</button>
+                <button type="button" data-track="normal">标准</button>
+                <button type="button" data-track="loose">宽松</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>辉光强度</span>
+              <div class="set-seg" id="setLyricGlow">
+                <button type="button" data-glow="weak">弱</button>
+                <button type="button" data-glow="mid">中</button>
+                <button type="button" data-glow="strong">强</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>未唱部分</span>
+              <div class="set-seg" id="setLyricDim">
+                <button type="button" data-dim="faint">很暗</button>
+                <button type="button" data-dim="normal">标准</button>
+                <button type="button" data-dim="bold">亮一些</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>字体</span>
+              <select class="set-select" id="setLyricFont" aria-label="歌词字体">
+                <option value="system">跟随界面（默认）</option>
+                <option value="yahei">微软雅黑</option>
+                <option value="dengxian">等线</option>
+                <option value="simhei">黑体</option>
+                <option value="simsun">宋体</option>
+                <option value="kaiti">楷体</option>
+                <option value="custom">自定义字体（下面选文件）</option>
+              </select>
+            </div>
+            <div class="set-row"><span>歌词颜色</span>
+              <label class="set-color"><input type="color" id="setLyricColor" value="#ffffff" aria-label="歌词颜色"><b id="setLyricColorText">跟随主题</b></label>
+            </div>
+            <div class="set-row col"><span>自定义字体 <b class="set-hint" id="setLyricFontName">未加载</b></span>
+              <div class="set-actions">
+                <button type="button" class="ghost" id="btnLyricFontPick">选择字体文件…</button>
+                <button type="button" class="ghost" id="btnLyricFontClear">清除自定义字体</button>
+              </div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnLyricThemeColor">跟随主题色</button>
+              <button type="button" class="ghost" id="btnLyricReset">恢复默认外观</button>
+            </div>
+            <div class="set-note" id="setLyricNote">只管底栏这一条流光歌词：字号、字距、辉光、未唱部分亮度、字体、字色。整句会先摆出来，唱到哪亮到哪；没唱到的部分用你选的字色压暗显示。右缘的歌词翻译在「歌词翻译」页单独设置，两边互不影响。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">时间对齐</div>
+            <div class="set-card">
+              <div class="set-row col"><span>歌词偏移 <b class="set-hint" id="setLyricOffsetText">0.0 秒</b></span>
+                <input class="set-range" id="setLyricOffset" type="range" min="-3" max="3" step="0.1" value="0" aria-label="歌词时间偏移">
+              </div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnLyricOffsetEarly">词快了，往后推</button>
+              <button type="button" class="ghost" id="btnLyricOffsetLate">词慢了，往前赶</button>
+              <button type="button" class="ghost" id="btnLyricOffsetReset">归零</button>
+            </div>
+            <div class="set-note" id="setLyricOffsetNote">只针对正在播放的这一首，按歌记住。换源之后同一首歌常差几百毫秒——听到「词比人声早」就点「往后推」，一次 0.5 秒。</div>
+          </div>
+        </section>
+
+        <!-- 歌词翻译 -->
+        <section class="set-pane" data-pane="trans">
+          <div class="set-group">
+            <div class="set-label">右缘翻译竖轨</div>
+            <div class="trans-preview" aria-hidden="true"><span>歌词翻译</span></div>
+            <div class="set-row col"><span>字号</span>
+              <div class="set-seg" id="setTransSize">
+                <button type="button" data-tsize="small">小</button>
+                <button type="button" data-tsize="normal">标准</button>
+                <button type="button" data-tsize="large">大</button>
+                <button type="button" data-tsize="huge">特大</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>字距</span>
+              <div class="set-seg" id="setTransTrack">
+                <button type="button" data-ttrack="tight">紧凑</button>
+                <button type="button" data-ttrack="normal">标准</button>
+                <button type="button" data-ttrack="loose">宽松</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>辉光强度</span>
+              <div class="set-seg" id="setTransGlow">
+                <button type="button" data-tglow="weak">弱</button>
+                <button type="button" data-tglow="mid">中</button>
+                <button type="button" data-tglow="strong">强</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>字体</span>
+              <select class="set-select" id="setTransFont" aria-label="翻译字体">
+                <option value="system">跟随界面（默认）</option>
+                <option value="yahei">微软雅黑</option>
+                <option value="dengxian">等线</option>
+                <option value="simhei">黑体</option>
+                <option value="simsun">宋体</option>
+                <option value="kaiti">楷体</option>
+                <option value="custom">自定义字体（下面选文件）</option>
+              </select>
+            </div>
+            <div class="set-row col"><span>自定义字体 <b class="set-hint" id="setTransFontName">未加载</b></span>
+              <div class="set-actions">
+                <button type="button" class="ghost" id="btnTransFontPick">选择字体文件…</button>
+                <button type="button" class="ghost" id="btnTransFontClear">清除自定义字体</button>
+              </div>
+            </div>
+            <div class="set-row"><span>翻译颜色</span>
+              <label class="set-color"><input type="color" id="setTransColor" value="#ffffff" aria-label="翻译颜色"><b id="setTransColorText">跟随主题</b></label>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnTransThemeColor">跟随主题色</button>
+              <button type="button" class="ghost" id="btnTransReset">恢复默认外观</button>
+            </div>
+            <div class="set-note">右缘这一条竖排的中文翻译：外语歌换句时跟着底栏流光一起切换，渐入渐出。这里的外观只作用于翻译，跟流光歌词分开保存。翻译长句放不下时会自动缩字号，保证整句完整显示。自定义字体支持 ttf / otf / ttc / woff / woff2，文件只留在本机，重启后仍在。</div>
+          </div>
+        </section>
+
+        <!-- AI 寄语 -->
+        <section class="set-pane" data-pane="blessing">
+          <div class="set-group">
+            <div class="set-label">AI 寄语</div>
+            <div class="set-row col"><span>点播歌曲显示寄语 <b class="set-hint" id="blessingStatus">未配置</b></span>
+              <label class="set-toggle"><span>开启（自动播放的歌不显示）</span><input type="checkbox" id="setBlessingEnabled"><i></i></label>
+            </div>
+            <div class="set-row col"><span>寄语风格</span>
+              <div class="set-seg" id="setBlessingStyle">
+                <button type="button" data-style="gentle">温柔治愈</button>
+                <button type="button" data-style="poetic">文艺诗意</button>
+                <button type="button" data-style="playful">轻松俏皮</button>
+                <button type="button" data-style="random">随机风格</button>
+              </div>
+            </div>
+            <div class="set-row col"><span>DeepSeek API Key <b class="set-hint">只存本机服务端，不随房间状态下发</b></span>
+              <input class="set-input" id="setDeepseekKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+            </div>
+            <div class="set-row col"><span>寄语字体 <b class="set-hint" id="blessingFontStatus">默认「鸿雷小纸条青春体」</b></span>
+              <input type="file" id="setBlessingFontFile" accept=".ttf,.otf,.woff,.woff2" hidden>
+              <div class="set-actions" style="margin-top:2px">
+                <button type="button" class="ghost" id="btnBlessingFontPick">上传自定义字体</button>
+                <button type="button" class="ghost" id="btnBlessingFontReset">恢复默认</button>
+              </div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnBlessingKeySave">保存 Key</button>
+              <button type="button" class="ghost" id="btnBlessingRegen">重新生成当前寄语</button>
+            </div>
+            <div class="set-note">约 20 字的短句，先占满封面区（封面暂藏、背景干净）约 15 秒后淡出再露出封面，不影响播放。文本由 DeepSeek 官方接口生成，歌词只取前 8 行；没填 Key、生成失败或自动播放时都会安静跳过。同一首歌按风格缓存，想换一句点「重新生成」。</div>
+          </div>
+        </section>
+
+        <!-- 窗口 -->
+        <section class="set-pane" data-pane="window">
+          <div class="set-group">
+            <div class="set-label">窗口与显示</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>桌面歌词</span><input type="checkbox" id="setLyrics"><i></i></label>
+              <label class="set-toggle"><span>窗口置顶</span><input type="checkbox" id="setTopmost"><i></i></label>
+              <label class="set-toggle"><span>黑白模式（纸白反相）</span><input type="checkbox" id="setTheme"><i></i></label>
+            </div>
+            <div class="set-note">「黑白模式」把整套界面从深色墨炭换成浅色纸白，同一套布局只是明暗反过来；夜里用深色、白天光线强用纸白，按环境挑。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">主界面</div>
+            <div class="set-note">左栏底部是「沉浸 / 菜单 / 桌面歌词」三枚按钮：沉浸照搬 TV 大屏，Esc 或再点一次退出；菜单是搜索、队列、收藏这些页面的快捷入口；桌面歌词开一个独立小窗，能拖到屏幕任意位置。黑白模式在右上角齿轮左边那枚月亮/太阳按钮，也可以直接用上面的开关。</div>
+          </div>
+        </section>
+
+        <!-- 下载 -->
+        <section class="set-pane" data-pane="download">
+          <div class="set-group">
+            <div class="set-label">下载位置</div>
+            <div class="set-card">
+              <div class="set-row"><span>下载到</span><b class="mono" id="setDownloadDir">—</b></div>
+            </div>
+            <div class="set-actions">
+              <button type="button" id="btnPickDownloadDir">选择文件夹</button>
+              <button type="button" class="ghost" id="btnOpenDownloadDir">打开下载目录</button>
+            </div>
+            <div class="set-note" id="setDownloadNote">下载的歌曲按音源实际提供的最高档位取，文件名形如「[网易云音乐] 歌名 - 歌手.flac」</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">权限</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>允许下载歌曲</span><input type="checkbox" id="setDownload"><i></i></label>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">下一首缓存</div>
+            <div class="set-card">
+              <div class="set-row"><span>已缓存</span><b id="cacheSummary">—</b></div>
+              <div class="set-row col hidden" id="cacheActiveRow">
+                <span>正在下载 <b id="cacheActiveName">—</b></span>
+                <div class="cache-bar"><i id="cacheBarFill"></i></div>
+                <b class="cache-meta" id="cacheActiveMeta">—</b>
+              </div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnRefreshCache">刷新</button>
+              <button type="button" class="ghost" id="btnClearCache">清空缓存</button>
+            </div>
+            <div class="set-note" id="cacheNote">换歌时提前把下一首整份下到本地，切歌就不用等外网。只在放歌时以 3MB/s 限速后台下载，不会抢正在播那首的带宽。</div>
+            <div class="cache-list" id="cacheRecent"></div>
+          </div>
+        </section>
+
+        <!-- 关于 -->
+        <section class="set-pane" data-pane="about">
+          <div class="set-group">
+            <div class="about-head">
+              <div class="about-mark" aria-hidden="true">♪</div>
+              <div class="about-title">
+                <b>一起听</b>
+                <span id="aboutSub">局域网点歌房 · 桌面版</span>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">运行信息</div>
+            <div class="set-card">
+              <div class="set-row"><span>界面版本</span><b class="mono" id="aboutBuild">—</b></div>
+              <div class="set-row"><span>服务版本</span><b class="mono" id="aboutServer">—</b></div>
+              <div class="set-row"><span>运行环境</span><b class="mono" id="aboutRuntime">—</b></div>
+              <div class="set-row"><span>监听端口</span><b class="mono" id="aboutPort">—</b></div>
+              <div class="set-row"><span>已运行</span><b id="aboutUptime">—</b></div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">版本更新</div>
+            <div class="set-card">
+              <div class="set-row"><span>软件版本</span><b class="mono" id="aboutAppVersion">—</b></div>
+              <div class="set-row"><span>最新版本</span><b class="mono" id="aboutLatest">—</b></div>
+              <div class="set-row" id="aboutUpdateRow" hidden><span>更新内容</span><b class="set-hint" id="aboutUpdateHint">—</b></div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnCheckUpdate">检查更新</button>
+              <button type="button" class="ghost" id="btnDownloadUpdate" hidden>前往下载</button>
+            </div>
+            <div class="set-note" id="aboutUpdateNote">软件会自动检查新版本。有新版本时顶栏会出现提示，点开用默认浏览器打开下载页。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">数据位置</div>
+            <div class="set-card">
+              <div class="set-row col"><span>房间数据目录</span><b class="mono about-path" id="aboutDataDir">—</b></div>
+              <div class="set-row col"><span>数据库文件</span><b class="mono about-path" id="aboutDb">—</b></div>
+              <div class="set-row"><span>音频缓存</span><b class="set-hint" id="aboutCache">—</b></div>
+            </div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnAboutCopy">复制排障信息</button>
+              <button type="button" class="ghost" id="btnAboutDataDir">打开数据目录</button>
+              <button type="button" class="ghost" id="btnAboutRefresh">刷新</button>
+            </div>
+            <div class="set-note">出问题把「复制排障信息」贴在反馈里，里面只有版本号和路径，不含账号密码、也不含歌单内容。换电脑搬家就把整个数据目录拷过去，房间名、收藏、自建歌单都跟着走。</div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 浮层：管理员登录确认框（先验证再进控制室，全程不离开本页） ── -->
+  <div class="login-mask hidden" id="adminLoginMask">
+    <form class="login-card" id="adminLoginForm">
+      <div class="login-head">
+        <span class="login-note">♪</span>
+        <div><h3>管理员登录</h3><p>验证通过后才会打开控制室，正在播放的歌曲不会中断</p></div>
+      </div>
+      <label class="login-field"><span>账号</span><input id="adminLoginUser" autocomplete="username" placeholder="管理员账号"></label>
+      <label class="login-field"><span>密码</span><input id="adminLoginPass" type="password" autocomplete="current-password" placeholder="管理员密码"></label>
+      <div class="login-status" id="adminLoginStatus"></div>
+      <div class="login-actions">
+        <button type="button" class="ghost" id="adminLoginCancel">取消</button>
+        <button type="submit" class="primary" id="adminLoginSubmit">登录并进入控制室</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ── 浮层：控制室 iframe ── -->
+  <div class="admin-overlay hidden" id="adminOverlay">
+    <iframe id="adminFrame" title="控制室" allow="clipboard-write"></iframe>
+    <button class="admin-close" id="adminClose" aria-label="关闭控制室">✕</button>
+  </div>
+
+  <!-- ── 沉浸模式：同源嵌入 TV 大屏，底层 cinema.html 仍持有 audio，不中断播放 ── -->
+  <div class="immersive-layer hidden" id="immersiveOverlay" aria-label="TV 大屏沉浸模式">
+    <iframe id="immersiveFrame" title="TV 大屏沉浸模式"></iframe>
+  </div>
+
+  <!-- ── 退出确认：页面自绘毛玻璃浮层（替掉系统原生 MessageBox，深/浅色都跟着主题走） ── -->
+  <div class="quit-layer hidden" id="quitOverlay" role="dialog" aria-modal="true" aria-labelledby="quitTitle">
+    <div class="quit-card" id="quitCard">
+      <div class="quit-head">
+        <span class="quit-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M12 3.6v7.2"></path>
+            <path d="M6.9 6.5a7.6 7.6 0 1 0 10.2 0"></path>
+          </svg>
+        </span>
+        <h3 class="quit-title" id="quitTitle">确定要退出「一起听」吗？</h3>
+      </div>
+      <div class="quit-foot">
+        <button type="button" class="ghost quit-btn" id="quitMinimize">最小化</button>
+        <button type="button" class="ghost quit-btn" id="quitCancel">取消</button>
+        <button type="button" class="primary quit-btn quit-btn-main" id="quitConfirm">退出一起听</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 更新提示弹窗。普通版本：可选「稍后提醒 / 忽略此版本」，同版本只自动弹一次；
+       强制更新（Release 正文里带 force-update 注释标记）：没有关闭入口，
+       点「前往下载」打开下载页，装好新版后提示自动消失。 -->
+  <div class="quit-layer hidden" id="updLayer" role="dialog" aria-modal="true" aria-labelledby="updTitle">
+    <div class="quit-card upd-card" id="updCard">
+      <div class="quit-head">
+        <span class="quit-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4.2v9.6"></path><path d="m7.6 9.6 4.4 4.4 4.4-4.4"></path>
+            <path d="M4.8 16.4v2.1A1.5 1.5 0 0 0 6.3 20h11.4a1.5 1.5 0 0 0 1.5-1.5v-2.1"></path>
+          </svg>
+        </span>
+        <div class="upd-heading">
+          <h3 class="quit-title" id="updTitle">发现新版本</h3>
+          <p class="upd-sub" id="updSub"></p>
+        </div>
+      </div>
+      <div class="upd-notes" id="updNotes"></div>
+      <div class="quit-foot">
+        <button type="button" class="ghost quit-btn" id="updIgnore">忽略此版本</button>
+        <button type="button" class="ghost quit-btn" id="updLater">稍后提醒</button>
+        <button type="button" class="primary quit-btn quit-btn-main" id="updGo">前往下载</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <div class="boot-error hidden" id="bootError"></div>
+</div>
+
+<script src="/lyrics.js?v=20261122-l6"></script>
+<script src="/blessing.js?v=20261122-b8"></script>
+<script type="module" src="/cinema.js?v=20261130-r46"></script>
+</body>
+</html>

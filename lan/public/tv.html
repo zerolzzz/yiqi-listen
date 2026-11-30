@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#03040a">
+  <title>一起听 · TV 大屏</title>
+  <link rel="icon" type="image/png" href="/yiqi-icon.png?v=20261127-r39">
+  <link rel="stylesheet" href="/theme.css?v=20261105-d4">
+  <link rel="stylesheet" href="/tv.css?v=20261122-l16">
+</head>
+<body>
+  <div class="tv-stage">
+    <!-- 舞台底：封面当巨幅模糊幕布 + 一束随封面的光 + 星河粒子 + 压暗层 -->
+    <div class="stage-media" id="stageMedia" aria-hidden="true"></div>
+    <div class="stage-glow" aria-hidden="true"></div>
+    <canvas id="starCanvas" class="star-canvas" aria-hidden="true"></canvas>
+    <div class="stage-veil" aria-hidden="true"></div>
+
+    <!-- 左：方形封面 + 曲目信息。空闲时整块换成二维码 -->
+    <section class="deck" aria-label="当前播放">
+      <div class="qr-stage" id="qrStage">
+        <img id="qrBig" src="/api/connect-qr.svg" alt="扫码点歌二维码">
+        <b>扫码点歌</b>
+        <small><span class="qr-addr-k">或输入</span><em id="qrAddress">—</em></small>
+      </div>
+
+      <div class="cover" id="cover">
+        <div class="cover-art" id="currentCover"><span>♪</span></div>
+        <!-- AI 寄语：与影院版共用 blessing.js，约 15 秒后淡出 -->
+        <div class="blessing" id="blessing" aria-live="polite"></div>
+        <!-- 暂停时才出现：封面虚化压暗，二维码做成一张白色票根浮在上面 -->
+        <div class="pause-qr" id="pauseQr">
+          <div class="pause-card">
+            <img id="qrPause" src="/api/connect-qr.svg" alt="扫码点歌二维码">
+          </div>
+          <b>扫码点歌</b>
+          <small id="pauseAddr">—</small>
+        </div>
+      </div>
+
+      <div class="deck-copy">
+        <span class="deck-kicker" id="currentSource">等待点歌</span>
+        <h1 id="currentTitle">房间已就绪</h1>
+        <i class="deck-rule" aria-hidden="true"></i>
+        <p class="deck-artist" id="currentArtist">暂无播放内容</p>
+        <div class="deck-progress">
+          <div class="deck-track"><span id="progress"></span></div>
+          <div class="deck-time">
+            <span class="deck-beat" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="deck-clock"><b id="elapsed">0:00</b><span class="sep">/</span><span id="duration">0:00</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：滚动歌词（整块上移，唱过的往上走、未唱的从下面补上来） -->
+    <section class="lyric-stage" id="lyrics" aria-live="polite">
+      <div class="lyric-track" id="lyricTrack"></div>
+    </section>
+
+    <!-- 无歌词：照安卓 TV 的无歌词模式排 —— 左栏只留封面，
+         右半屏把 歌名 / 歌手·点歌人 / 波形进度 放大居中，信息不做两遍 -->
+    <section class="nolyric" id="noLyric" aria-live="polite">
+      <h2 class="nl-title" id="nlTitle">—</h2>
+      <p class="nl-sub" id="nlSub"></p>
+      <div class="nl-wave" aria-hidden="true">
+        <div class="nl-bars" id="nlBars"></div>
+        <i class="nl-dot" id="nlDot"></i>
+      </div>
+      <div class="nl-times"><span id="nlElapsed">0:00</span><span id="nlDuration">0:00</span></div>
+    </section>
+
+    <!-- 右下角：下一首。底边与左栏收在同一条水平线上 -->
+    <div class="next" id="nextBox" hidden>
+      <b>下一首</b>
+      <span class="next-song" id="nextTitle">—</span>
+      <span class="next-who" id="nextWho"></span>
+    </div>
+
+    <!-- 歌词模式开关：只在手机端出现（显隐由 tv.css 的媒体查询控制，桌面端刻意没有这个入口）。
+         点一下收起进度条 / 星河 / 下一首，只留 封面 / 歌名 / 歌手 / 歌词 -->
+    <button class="tv-mode-toggle" id="lyricModeToggle" type="button" aria-pressed="false">歌词模式</button>
+  </div>
+  <script src="/lyrics.js?v=20261122-l6"></script>
+  <script src="/blessing.js?v=20261122-b8"></script>
+  <script src="/tv.js?v=20261122-tv6"></script>
+</body>
+</html>

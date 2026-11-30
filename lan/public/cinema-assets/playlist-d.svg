@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+  <!-- 歌单占位 D · 星球环（夜黑） -->
+  <defs><clipPath id="c"><rect width="300" height="300" rx="12"/></clipPath></defs>
+  <g clip-path="url(#c)">
+    <rect width="300" height="300" fill="#141414"/>
+    <ellipse cx="150" cy="150" rx="108" ry="38" fill="none" stroke="#FFFFFF" stroke-width="1.6" opacity=".42" transform="rotate(-24 150 150)"/>
+    <circle cx="150" cy="150" r="56" fill="none" stroke="#FFFFFF" stroke-width="1.4" opacity=".38"/>
+    <circle cx="150" cy="150" r="18" fill="#FFFFFF" opacity=".85"/>
+  </g>
+</svg>

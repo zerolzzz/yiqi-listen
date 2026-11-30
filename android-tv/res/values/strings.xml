@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">一起听 TV</string>
+    <string name="app_slogan">一起听 · 局域网点歌房</string>
+    <string name="starting_host">正在启动内置播放主机…</string>
+    <string name="start_failed">播放主机启动失败：%1$s</string>
+    <string name="load_failed">播放界面加载失败，请重试</string>
+    <string name="retry">重试</string>
+    <string name="exit">退出</string>
+</resources>

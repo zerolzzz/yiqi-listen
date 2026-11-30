@@ -1,0 +1,1175 @@
+/* ============================================================
+   一起听 · TV 大屏（剧院版 C3：方形封面 + 居中歌词 + 下一首）
+   ------------------------------------------------------------
+   画布基准 1920×1080 / 观看距离 3 米，所有尺寸走 vw 跟随屏幕：
+     · 左栏：封面 440 + 曲目 + 金线 + 进度条，整栏垂直居中，
+             底边落在 891（上下留白各 189，所以栏是居中的）
+     · 右栏：歌词水平居中，左右留白相等，不再贴着封面
+     · 右下：下一首与左栏底边对齐（grid 同行 + align-self:end）
+   设计约束：无 hover、无滚动、交互元素只保留二维码
+   ============================================================ */
+
+:root {
+  /* 由 JS 按封面主色写入 */
+  --stage-accent: #9cffdf;
+  --stage-accent-rgb: 156, 255, 223;
+  --stage-primary: #eafcff;
+  --lyric-scale: 1;
+
+  /* 版心：1920 上左右各 200，封面 440，栏间 60 */
+  --pad-x: clamp(20px, 10.42vw, 268px);
+  --cover-w: clamp(168px, 22.92vw, 580px);
+  --gap: clamp(22px, 3.12vw, 80px);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #03040a;
+}
+
+body {
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 单行 auto + align-content:center：内容整体垂直居中，
+   而行高恰好等于最高的一栏，右下角那块才有「同一条底线」可以贴。
+   原先用 minmax(0,1fr) 撑满高度，align-self:end 会掉到屏幕最底。 */
+.tv-stage {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: var(--cover-w) minmax(0, 1fr);
+  grid-template-rows: auto;
+  align-content: center;
+  align-items: center;
+  column-gap: var(--gap);
+  padding: clamp(12px, 2.4vh, 34px) var(--pad-x);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* ---------- 舞台底：封面模糊 + 光斑 + 星河 + 压暗 ---------- */
+
+.stage-media {
+  position: absolute;
+  inset: -14%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* 幕布：封面大图铺满，实时 80px 高斯模糊 —— 这一层决定了整块背景的色调和呼吸感。
+   saturate(.85) 压掉溢出的艳色，brightness(.42) 保证前面的白字有对比度。 */
+.media-layer {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(80px) saturate(.85) brightness(.42);
+  opacity: 0;
+  transform: scale(1.06);
+  transition: opacity 1.1s ease;
+  will-change: opacity;
+}
+.media-layer.on { opacity: .92; }
+
+/* 封面主色在左侧打一束，和封面同一边，画面才不是「左边一块、右边一片黑」 */
+.stage-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(46% 62% at 19% 48%, rgba(var(--stage-accent-rgb), .17) 0%, rgba(var(--stage-accent-rgb), 0) 66%);
+  transition: background .8s ease;
+}
+
+.star-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  /* 静下来的剧院里星河只当浮尘，压到 45% 不抢封面 */
+  opacity: .5;
+  pointer-events: none;
+}
+
+/* 上下压黑（C3 的 veil）：顶部和底部各一层暗，视线自然落在中间的封面与歌词 */
+.stage-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    radial-gradient(122% 120% at 68% 40%, rgba(3, 4, 10, 0) 30%, rgba(3, 4, 10, .88) 92%),
+    linear-gradient(180deg, rgba(3, 4, 10, .88) 0%, rgba(3, 4, 10, .12) 26%, rgba(3, 4, 10, .16) 70%, rgba(3, 4, 10, .92) 100%);
+}
+
+/* 内容层统一抬到背景之上（否则会被 .stage-veil 的 z-index:2 压暗） */
+.deck,
+.lyric-stage,
+.next {
+  position: relative;
+  z-index: 3;
+}
+
+/* ---------- 歌词模式开关（手机端专属） ----------
+   默认 display:none —— 电脑端刻意不提供这个入口，大屏就该是完整版式。
+   只有窄屏（见文件末尾的媒体查询）才放出来。 */
+.tv-mode-toggle {
+  display: none;
+  position: fixed;
+  right: 14px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 12;
+  height: 34px;
+  padding: 0 15px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 999px;
+  background: rgba(14, 16, 24, .72);
+  backdrop-filter: blur(12px) saturate(140%);
+  color: rgba(255, 255, 255, .82);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease, opacity .3s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.tv-mode-toggle:hover,
+.tv-mode-toggle:focus-visible {
+  color: #fff;
+  border-color: rgba(255, 255, 255, .3);
+  background: rgba(22, 25, 36, .84);
+}
+/* 选中态：和舞台主色同色系，一眼看出「现在是歌词模式」 */
+.tv-mode-toggle[aria-pressed="true"] {
+  color: #06110d;
+  border-color: rgba(var(--stage-accent-rgb), .6);
+  background: var(--stage-accent);
+}
+
+/* ---------- 歌词模式：只留 封面 / 歌名 / 歌手 / 歌词 ----------
+   照 Mineradio 的「虚空」预设做：无粒子、无进度、无多余信息。
+   收掉的东西一律用 opacity/visibility 而不是 display，
+   这样退出模式时不用重新加载封面图、也不会让歌词块重排两次。 */
+.tv-stage.is-lyric .stage-media { display: none; }
+.tv-stage.is-lyric .stage-glow { display: none; }
+.tv-stage.is-lyric .stage-veil { display: none; }
+.tv-stage.is-lyric .star-canvas { display: none; }
+
+/* 进度条 / 节拍 / 来源标签 / 金线 / 下一首 / 二维码 —— 全部收掉 */
+.tv-stage.is-lyric .deck-kicker,
+.tv-stage.is-lyric .deck-rule,
+.tv-stage.is-lyric .deck-progress,
+.tv-stage.is-lyric .next { display: none !important; }
+.tv-stage.is-lyric .qr-stage { display: none !important; }
+.tv-stage.is-lyric .pause-qr { display: none !important; }
+/* 暂停时封面别再被压暗（那套效果是给二维码票根让位的，这里没有票根了） */
+.tv-stage.is-lyric .cover-art {
+  opacity: 1;
+  filter: none;
+  transform: none;
+}
+
+/* ---------- 左栏：封面 + 曲目 ---------- */
+
+.deck {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: var(--cover-w);
+  min-width: 0;
+}
+
+.cover {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: clamp(12px, .94vw, 26px);
+  overflow: hidden;
+  background: #14141a;
+  box-shadow:
+    0 clamp(20px, 2.4vw, 62px) clamp(40px, 5.2vw, 130px) rgba(0, 0, 0, .74),
+    0 0 0 1px rgba(255, 255, 255, .16),
+    0 0 clamp(60px, 6.25vw, 160px) rgba(var(--stage-accent-rgb), .16);
+  transition: box-shadow .8s ease;
+}
+
+.cover-art {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  transition: filter .6s ease, transform .6s ease, opacity .6s ease;
+}
+/* 暂停：封面彻底退成一张深色封套，焦点全交给上面那张白色票根。
+   只压暗不抹掉的话，封面上的大字和色块会从卡片两侧透出黑边，看着像没渲染完 */
+.tv-stage.is-paused .cover-art {
+  opacity: 0;
+  filter: blur(6px) saturate(.7);
+  transform: scale(1.06);
+}
+/* 封套里透出一点主色，纯黑方块才不至于死板 */
+.tv-stage.is-paused .cover {
+  box-shadow:
+    0 clamp(20px, 2.4vw, 62px) clamp(40px, 5.2vw, 130px) rgba(0, 0, 0, .74),
+    0 0 0 1px rgba(255, 255, 255, .12),
+    inset 0 0 clamp(60px, 6vw, 140px) rgba(var(--stage-accent-rgb), .08);
+}
+.cover-art img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  /* 压一点亮度：截图里的封面不抢标题，也和幕布的暗调接得住 */
+  filter: brightness(.9) saturate(1.02);
+}
+.cover-art span {
+  color: rgba(255, 255, 255, .22);
+  font-size: clamp(40px, 4.2vw, 110px);
+}
+
+/* AI 寄语（与影院版共用 blessing.js）：大屏上字号跟着封面走，
+   动画仍然只有 opacity / transform —— 背景粒子已经很吃 GPU。 */
+@font-face {
+  font-family: "YiqiHand";
+  src: url("/fonts/HongLei-QingChun.ttf") format("truetype");
+  font-display: swap;
+}
+.blessing {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(22px, 2.4vw, 46px) clamp(26px, 2.6vw, 50px) clamp(34px, 3.4vw, 66px);
+  border-radius: inherit;
+  pointer-events: none;
+  font-family: "YiqiHand", "KaiTi", "STKaiti", serif;
+  background: #0c0c12;
+  backdrop-filter: none;
+  opacity: 0;
+  transform: scale(.985);
+  transition: opacity .55s ease, transform .55s cubic-bezier(.25, .82, .3, 1);
+}
+.blessing.show { opacity: 1; transform: scale(1); }
+/* 加载占位（颜文字+歌词梗）也必须可见：之前只有 .show 才亮，占位一直被 opacity:0 藏着 */
+.blessing.is-loading { opacity: 1; transform: scale(1); }
+/* 寄语阶段：封面藏起来，寄语独占封面区，背景是干净纯色 */
+.cover.is-blessing .cover-art { opacity: 0; visibility: hidden; }
+.blessing-line {
+  max-width: 100%;
+  text-align: center;
+  white-space: pre-wrap;
+  font-size: clamp(22px, 2.2vw, 38px);
+  line-height: 1.7;
+  letter-spacing: .22em;
+  text-indent: .22em;
+  /* 手写体原生粗细（不加粗，用户定了）+ 只留极淡白晕/黑投影，白色大光晕会蒙雾，别加回来 */
+  color: var(--ink, #efefef);
+  text-shadow: 0 0 22px rgba(255, 255, 255, .14), 0 1px 2px rgba(0, 0, 0, .6);
+  animation: blessingDrift 6s ease-in-out infinite;
+}
+/* 漂移只动 transform；阴影恒定不呼吸（阴影一变字就发糊） */
+@keyframes blessingDrift {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  25% { transform: translate3d(0, -12px, 0) rotate(-.4deg); }
+  50% { transform: translate3d(0, 0, 0) rotate(.4deg); }
+  75% { transform: translate3d(0, 12px, 0) rotate(-.4deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+}
+.blessing-sign {
+  position: absolute;
+  right: clamp(18px, 2vw, 36px);
+  bottom: clamp(14px, 1.6vw, 28px);
+  font-size: clamp(14px, 1.4vw, 20px);
+  letter-spacing: .12em;
+  opacity: .85;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .6);
+}
+/* 寄语生成中的加载占位：颜文字在上、一句歌词梗在下，轻微呼吸 */
+.blessing-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .7em;
+  text-align: center;
+}
+.blessing-loading-face {
+  font-size: clamp(20px, 2vw, 34px);
+  letter-spacing: .05em;
+  color: #fff;
+  opacity: .92;
+  animation: blessingFaceBeat 1.6s ease-in-out infinite;
+}
+.blessing-loading-text {
+  font-size: clamp(16px, 1.5vw, 26px);
+  letter-spacing: .14em;
+  color: rgba(255, 255, 255, .85);
+  opacity: .85;
+  animation: blessingTextBreath 2.2s ease-in-out infinite;
+}
+@keyframes blessingFaceBeat {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-6px) scale(1.06); }
+}
+@keyframes blessingTextBreath {
+  0%, 100% { opacity: .55; }
+  50% { opacity: .95; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .blessing-line { animation: none; }
+}
+
+/* 暂停：一张白色票根浮在封面上，二维码是画面里唯一的高亮块 */
+.pause-qr {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 1.6vh, 26px);
+  border-radius: inherit;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .42s ease, visibility 0s linear .42s;
+  pointer-events: none;
+}
+.tv-stage.is-paused .pause-qr {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity .42s ease .08s, visibility 0s;
+}
+
+.pause-card {
+  width: 62%;
+  padding: 3.2%;
+  box-sizing: border-box;
+  border-radius: clamp(10px, .86vw, 22px);
+  background: #fff;
+  box-shadow:
+    0 clamp(10px, 1.1vw, 28px) clamp(26px, 2.8vw, 68px) rgba(0, 0, 0, .58),
+    0 0 0 1px rgba(255, 255, 255, .22),
+    0 0 clamp(40px, 4vw, 96px) rgba(var(--stage-accent-rgb), .14);
+  transform: translateY(12px) scale(.955);
+  transition: transform .58s cubic-bezier(.2, .8, .2, 1);
+}
+.tv-stage.is-paused .pause-card { transform: none; }
+.pause-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.pause-qr b {
+  color: #fff;
+  font-size: clamp(14px, 1.06vw, 24px);
+  font-weight: 800;
+  letter-spacing: .14em;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, .6);
+}
+.pause-qr small {
+  margin-top: calc(clamp(12px, 1.6vh, 26px) * -.5);
+  color: rgba(255, 255, 255, .5);
+  font-family: var(--font-mono);
+  font-size: clamp(11px, .8vw, 17px);
+  letter-spacing: .06em;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, .6);
+}
+
+/* 空闲态：封面换成整块二维码，比一张空封面更有引导性 */
+.qr-stage {
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+}
+.tv-stage.is-idle .qr-stage { display: flex; }
+.tv-stage.is-idle .cover { display: none; }
+.tv-stage.is-idle .deck-copy { display: none; }
+.tv-stage.is-idle .next { display: none; }
+
+.qr-stage img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 5.2%;
+  box-sizing: border-box;
+  border-radius: clamp(12px, .94vw, 26px);
+  background: #fff;
+  box-shadow:
+    0 clamp(20px, 2.4vw, 62px) clamp(40px, 5.2vw, 130px) rgba(0, 0, 0, .7),
+    0 0 clamp(60px, 6.25vw, 160px) rgba(var(--stage-accent-rgb), .14);
+}
+.qr-stage b {
+  margin-top: clamp(14px, 1.35vw, 34px);
+  color: #fff;
+  font-size: clamp(20px, 1.72vw, 42px);
+  font-weight: 800;
+  letter-spacing: .01em;
+}
+.qr-stage small {
+  display: flex;
+  align-items: baseline;
+  gap: .5em;
+  margin-top: clamp(6px, .62vw, 16px);
+  color: rgba(255, 255, 255, .4);
+  font-size: clamp(12px, .94vw, 22px);
+}
+.qr-stage .qr-addr-k {
+  font-weight: 700;
+  letter-spacing: .08em;
+}
+.qr-stage em {
+  color: rgba(255, 255, 255, .74);
+  font-family: var(--font-mono);
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+
+/* 曲目信息：kicker → 标题 → 金线 → 歌手 → 进度条，节奏照抄设计稿 */
+.deck-copy {
+  width: 100%;
+  min-width: 0;
+}
+
+.deck-kicker {
+  display: block;
+  overflow: hidden;
+  margin-top: clamp(18px, 2.08vw, 52px);
+  color: rgba(var(--stage-accent-rgb), .86);
+  font-size: clamp(10px, .76vw, 17px);
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deck-copy h1 {
+  display: -webkit-box;
+  margin: clamp(6px, .5vw, 13px) 0 0;
+  overflow: hidden;
+  color: #fff;
+  /* 字号由 JS 按容器宽收：长英文歌名宁可小一点，也不能折行顶掉下面的金线 */
+  font-size: calc(clamp(24px, 2.71vw, 66px) * var(--title-fit, 1));
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -.012em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.deck-rule {
+  display: block;
+  width: clamp(40px, 3.75vw, 92px);
+  height: 2px;
+  margin-top: clamp(12px, 1.25vw, 30px);
+  background: var(--stage-accent);
+  opacity: .85;
+  border-radius: 2px;
+  transition: background .8s ease;
+}
+
+.deck-artist {
+  margin: clamp(10px, 1.04vw, 26px) 0 0;
+  overflow: hidden;
+  color: rgba(255, 255, 255, .52);
+  font-size: clamp(13px, 1.09vw, 26px);
+  letter-spacing: .02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 进度条紧跟歌手行，不再沉到页底 */
+.deck-progress {
+  margin-top: clamp(20px, 2.29vw, 56px);
+}
+
+.deck-track {
+  position: relative;
+  width: 100%;
+  height: clamp(3px, .21vw, 6px);
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .12);
+}
+.deck-track span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(var(--stage-accent-rgb), .72), var(--stage-accent));
+  box-shadow: 0 0 16px rgba(var(--stage-accent-rgb), .55);
+}
+
+.deck-time {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, .94vw, 22px);
+  margin-top: clamp(9px, .89vw, 22px);
+  color: rgba(255, 255, 255, .42);
+  font-size: clamp(12px, .94vw, 22px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .08em;
+}
+.deck-clock {
+  display: flex;
+  align-items: baseline;
+  gap: .5em;
+  font-family: var(--font-mono);
+}
+.deck-clock b {
+  color: rgba(255, 255, 255, .9);
+  font-weight: 600;
+}
+.deck-clock .sep { opacity: .42; }
+
+/* 四根小竖条：只在播放时起伏，暂停就停在半高 —— 一个不用听声音的「在放」提示 */
+.deck-beat {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: clamp(2px, .21vw, 5px);
+  height: clamp(10px, .83vw, 20px);
+}
+.deck-beat i {
+  width: clamp(2px, .16vw, 4px);
+  height: 100%;
+  border-radius: 2px;
+  background: rgba(var(--stage-accent-rgb), .9);
+  box-shadow: 0 0 8px rgba(var(--stage-accent-rgb), .5);
+  transform: scaleY(.5);
+  transform-origin: bottom;
+  transition: transform .4s ease;
+}
+.tv-stage.is-playing .deck-beat i {
+  animation: beatPulse .92s ease-in-out infinite alternate;
+}
+.tv-stage.is-playing .deck-beat i:nth-child(2) { animation-duration: 1.18s; animation-delay: -.3s; }
+.tv-stage.is-playing .deck-beat i:nth-child(3) { animation-duration: .78s;  animation-delay: -.15s; }
+.tv-stage.is-playing .deck-beat i:nth-child(4) { animation-duration: 1.42s; animation-delay: -.55s; }
+@keyframes beatPulse {
+  from { transform: scaleY(.28); }
+  to   { transform: scaleY(1); }
+}
+
+/* ---------- 右栏：滚动歌词 ---------- */
+
+.lyric-stage {
+  grid-column: 2;
+  grid-row: 1;
+  /* 撑满这一行（行高 = 左栏高），滚动定位才有确定的容器高 */
+  align-self: stretch;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* 唱过的从顶上渐渐隐掉，新的一句从底边浮上来 */
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 85%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 85%, transparent 100%);
+}
+
+/* 整块歌词：只改这一个 translateY，换句不重排、不重绘文字 */
+.lyric-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: transform .72s cubic-bezier(.25, .82, .3, 1);
+  will-change: transform;
+}
+
+/* 行高由 JS 写成 --row-h = 容器高 / 行数。
+   当前句放大不会改变行高，滚动位移才能稳稳按「一行」算 */
+.lyric-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--row-h, 92px);
+  min-height: var(--row-h, 92px);
+}
+
+.lyric-line {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color .55s ease, opacity .55s ease;
+}
+
+/* 主句 + 译文：行高由 --row-h 固定，两行文字在行内垂直居中 */
+.lyric-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  gap: clamp(3px, .55vh, 9px);
+}
+
+/* 外语歌的译文：小一档但不是脚注大小，1920 上约 24px，三米外仍读得到。
+   只在当前句提亮，其余跟着主句的层级走，避免两行一起抢视线 */
+.lyric-trans {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(226, 234, 248, .28);
+  font-size: calc(clamp(16px, 1.5vw, 33px) * var(--lyric-scale) * var(--fit, 1));
+  font-weight: 500;
+  line-height: 1.28;
+  letter-spacing: .012em;
+  transition: color .55s ease, opacity .55s ease;
+}
+.lyric-cell.is-next .lyric-trans { color: rgba(230, 237, 250, .38); }
+.lyric-cell.is-done .lyric-trans { color: rgba(226, 234, 248, .3); }
+.lyric-cell.is-active .lyric-trans {
+  color: rgba(255, 255, 255, .76);
+  font-size: calc(clamp(18px, 1.82vw, 38px) * var(--lyric-scale) * var(--fit, 1));
+}
+
+/* 有译文时按行高兜一层上限：
+   八行歌词里一行要塞下「主句 + 译文」，只靠 vw 字号在 1280 或竖屏会顶到相邻行。
+   0.44 + 0.29 是实测值：两行文字加上间距约占行高的 0.9，留一成余量给换行差异 */
+.lyric-stage.has-trans .lyric-current {
+  font-size: min(calc(clamp(26px, 2.71vw, 66px) * var(--lyric-scale) * var(--fit, 1)), calc(var(--row-h, 92px) * .41));
+}
+.lyric-stage.has-trans .lyric-trans {
+  font-size: min(calc(clamp(16px, 1.5vw, 33px) * var(--lyric-scale) * var(--fit, 1)), calc(var(--row-h, 92px) * .28));
+}
+.lyric-stage.has-trans .lyric-cell.is-active .lyric-trans {
+  font-size: min(calc(clamp(18px, 1.82vw, 38px) * var(--lyric-scale) * var(--fit, 1)), calc(var(--row-h, 92px) * .28));
+}
+
+/* 未唱：越往后越淡；紧挨着的下一句给一档亮度，视线有落点 */
+.lyric-other {
+  color: rgba(235, 240, 250, .2);
+  font-size: calc(clamp(17px, 1.77vw, 44px) * var(--lyric-scale) * var(--fit, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: .01em;
+}
+.lyric-other.is-next { color: rgba(235, 240, 250, .48); }
+/* 唱过的：留在上面继续往上走，比后面未唱的亮一点，再往上由遮罩吃掉 */
+.lyric-other.is-done { color: rgba(235, 240, 250, .38); }
+
+/* 署名行（作词 / 作曲 / 编曲 …）：不藏，照常滚出来。
+   但收一档字号、拉开字距、亮度压到正文以下 —— 一眼分得清「这是信息，不是歌词」 */
+.lyric-line.is-credit {
+  color: rgba(232, 238, 250, .52);
+  font-size: calc(clamp(15px, 1.42vw, 34px) * var(--lyric-scale) * var(--fit, 1));
+  font-weight: 600;
+  letter-spacing: .05em;
+}
+.lyric-cell.is-active .lyric-line.is-credit {
+  color: rgba(255, 255, 255, .9);
+  font-size: calc(clamp(17px, 1.62vw, 39px) * var(--lyric-scale) * var(--fit, 1));
+}
+.lyric-cell.is-next .lyric-line.is-credit { color: rgba(232, 238, 250, .6); }
+.lyric-cell.is-done .lyric-line.is-credit { color: rgba(232, 238, 250, .4); }
+
+/* 当前句：大字 + 逐字填色。单行不折，超长由 JS 缩字号 */
+.lyric-current {
+  font-size: calc(clamp(26px, 2.71vw, 66px) * var(--lyric-scale) * var(--fit, 1));
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -.012em;
+}
+
+/* 底层未唱到的字：比白色低一档，和填色层拉开对比（设计稿里是灰白渐变） */
+.lyric-current .k-base {
+  color: rgba(255, 255, 255, .38);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+}
+
+/* 已唱到的亮色层：靠裁切露出，不加发光阴影
+   —— 几十像素的模糊光晕会在裁切边缘堆出一块方形色块，而且每帧重绘极耗性能 */
+.lyric-current .k-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: #fff;
+  clip-path: inset(0 100% 0 0);
+  will-change: clip-path;
+}
+/* 只针对「整行裁切」兜底行的那一个内层 span。
+   逐字行里 .kw 也是 .k-fill 的直接子元素，若被这条规则命中会各自
+   display:block + width:100% + 居中，每个字都叠到行中央，和底层的
+   横向排版彻底错位（截图里「无情」变成「无·无情」就是这么来的）。 */
+.lyric-current .k-fill > span:not(.kw) {
+  display: block;
+  width: 100%;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* 没有歌词时：整块居中，不做滚动 */
+.lyric-stage.is-hint .lyric-track {
+  height: 100%;
+  justify-content: center;
+  transform: none !important;
+  transition: none;
+}
+.lyric-line.is-hint {
+  color: rgba(255, 255, 255, .38);
+  font-size: clamp(20px, 1.9vw, 48px);
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+
+/* ---------- 无歌词：右栏放大排 歌名 / 歌手 / 波形进度 ----------
+   照安卓 TV 的 nolyrics 模式：左栏的曲目信息整块收起（只留封面），
+   歌名和进度挪到右半屏放大居中 —— 同一份信息不在两边各说一遍。 */
+
+.tv-stage.is-nolyric .deck-copy { display: none; }
+.tv-stage.is-nolyric .lyric-stage { display: none; }
+
+.nolyric {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  z-index: 3;
+  position: relative;
+}
+.tv-stage.is-nolyric .nolyric {
+  display: flex;
+  animation: nlIn .5s cubic-bezier(.2, .8, .2, 1) both;
+}
+@keyframes nlIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* 歌名：单行，过长由 JS 缩字号，缩到底仍放不下才省略。
+   width:100% 是必须的 —— 否则这块是「缩到内容宽」，JS 量到的 clientWidth
+   就等于文字自身宽度，会被自己量自己、越量越小 */
+.nl-title {
+  width: 100%;
+  max-width: min(100%, 54vw);
+  margin: 0;
+  overflow: hidden;
+  color: #fff;
+  font-size: calc(clamp(30px, 3.96vw, 96px) * var(--title-fit, 1));
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -.028em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 歌手 · 点歌人：点歌房里「谁点的」比专辑名有用 */
+.nl-sub {
+  max-width: min(100%, 54vw);
+  margin: clamp(12px, 1.15vw, 28px) 0 0;
+  overflow: hidden;
+  color: rgba(255, 255, 255, .54);
+  font-size: clamp(14px, 1.09vw, 26px);
+  font-weight: 500;
+  letter-spacing: .01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nl-sub i {
+  margin: 0 .62em;
+  color: rgba(255, 255, 255, .26);
+  font-style: normal;
+}
+.nl-sub em {
+  color: rgba(255, 255, 255, .44);
+  font-style: normal;
+}
+
+/* 波形进度：一根根竖条，已播变白、播放头那颗点亮主色（同安卓端） */
+.nl-wave {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: min(100%, 39.6vw);
+  height: clamp(56px, 5.2vw, 126px);
+  margin-top: clamp(34px, 3.44vw, 84px);
+}
+.nl-bars {
+  display: flex;
+  align-items: center;
+  gap: 2.2px;
+  width: 100%;
+  height: 100%;
+}
+.nl-bars i {
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .2);
+  transition: background .2s ease;
+}
+.nl-bars i.on { background: rgba(255, 255, 255, .94); }
+.nl-bars i.head { background: #fff; box-shadow: 0 0 14px rgba(255, 255, 255, .5); }
+
+/* 播放头：跟着 2Hz 的进度走，用线性过渡补成连续的 */
+.nl-dot {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: clamp(9px, .68vw, 16px);
+  height: clamp(9px, .68vw, 16px);
+  border-radius: 50%;
+  background: var(--stage-accent);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, .42),
+    0 0 0 3px rgba(6, 7, 14, .72),
+    0 0 16px rgba(var(--stage-accent-rgb), .55);
+  transform: translate(-50%, -50%);
+  transition: left .5s linear;
+  pointer-events: none;
+}
+
+.nl-times {
+  display: flex;
+  justify-content: space-between;
+  width: min(100%, 39.6vw);
+  margin-top: clamp(10px, .94vw, 22px);
+  color: rgba(255, 255, 255, .46);
+  font-family: var(--font-mono);
+  font-size: clamp(11px, .8vw, 18px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .06em;
+}
+
+/* ---------- 右下：下一首 ---------- */
+
+.next {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: end;
+  display: flex;
+  align-items: baseline;
+  gap: clamp(10px, 1.04vw, 26px);
+  max-width: 100%;
+  line-height: 1;
+  pointer-events: none;
+}
+.next[hidden] { display: none; }
+.next b {
+  flex: none;
+  color: rgba(var(--stage-accent-rgb), .82);
+  font-size: clamp(10px, .73vw, 17px);
+  font-weight: 700;
+  letter-spacing: .2em;
+}
+.next-song {
+  overflow: hidden;
+  color: rgba(255, 255, 255, .8);
+  font-size: clamp(15px, 1.2vw, 29px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.next-who {
+  flex: none;
+  color: rgba(255, 255, 255, .4);
+  font-size: clamp(12px, .99vw, 23px);
+}
+
+/* ---------- 竖屏 / 小屏兜底（只防预览时挤成一坨） ---------- */
+
+@media (max-aspect-ratio: 1/1), (max-width: 860px) {
+  .tv-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    align-content: center;
+    padding: 26px 20px 20px;
+    row-gap: 22px;
+  }
+  .deck {
+    grid-column: 1;
+    grid-row: 1;
+    flex-direction: row;
+    align-items: flex-start;
+    width: 100%;
+    gap: 16px;
+  }
+  .cover,
+  .qr-stage { width: min(42vw, 190px); flex: none; }
+  .qr-stage b { margin-top: 10px; font-size: 16px; }
+  .qr-stage small { display: none; }
+  .deck-copy { width: auto; flex: 1 1 auto; min-width: 0; }
+  .deck-kicker { margin-top: 0; }
+  .deck-copy h1 { font-size: clamp(18px, 4.4vw, 28px); -webkit-line-clamp: 1; }
+  .deck-rule { margin-top: 12px; }
+  .deck-artist { font-size: clamp(12px, 3vw, 16px); }
+  .deck-progress { margin-top: 16px; }
+  .lyric-stage {
+    grid-column: 1;
+    grid-row: 2;
+    /* 竖屏这一行是 auto 高，撑不出高度，滚动容器会给个明确的高度 */
+    height: min(56vh, 420px);
+  }
+  .lyric-current { font-size: calc(clamp(20px, 5.6vw, 34px) * var(--lyric-scale)); }
+  .lyric-other { font-size: calc(clamp(13px, 3.1vw, 20px) * var(--lyric-scale)); }
+  /* 手机竖屏行高本来就紧，译文字号按屏宽收，但不能小到看不清 */
+  .lyric-trans { font-size: calc(clamp(10px, 2.9vw, 15px) * var(--lyric-scale)); }
+  .lyric-cell.is-active .lyric-trans { font-size: calc(clamp(11px, 3.2vw, 16px) * var(--lyric-scale)); }
+  /* 竖屏：无歌词块落到封面下面一行，宽度吃满 */
+  .nolyric { grid-column: 1; grid-row: 2; }
+  .nl-title { max-width: 100%; font-size: calc(clamp(19px, 5.8vw, 34px) * var(--title-fit, 1)); }
+  .nl-sub { max-width: 100%; margin-top: 10px; font-size: 13px; }
+  .nl-wave { width: 100%; height: clamp(40px, 7vh, 64px); margin-top: 24px; }
+  .nl-bars { gap: 1.6px; }
+  .nl-times { width: 100%; margin-top: 8px; font-size: 10px; }
+  .pause-card { width: 66%; }
+  .pause-qr b { font-size: 12px; letter-spacing: .1em; }
+  .pause-qr small { display: none; }
+  .next { grid-column: 1; grid-row: 3; align-self: start; justify-self: start; }
+}
+
+/* 低端设备 / 系统开启「减少动态效果」时收敛动画 */
+@media (prefers-reduced-motion: reduce) {
+  .cover,
+  .lyric-current,
+  .deck-beat i {
+    animation: none;
+  }
+  .media-layer,
+  .lyric-track,
+  .pause-card,
+  .cover-art {
+    transition: none;
+  }
+}
+
+/* 逐字卡拉OK：填色层整体放开裁切，改为每个字独立裁切。
+   k-on = 已唱到点（全亮），正在唱的字用内联 clip-path 按进度裁切 */
+.lyric-current .k-fill.is-word {
+  clip-path: none;
+  will-change: auto;
+}
+.k-fill.is-word .kw {
+  clip-path: inset(0 100% 0 0);
+}
+.k-fill.is-word .kw.k-on {
+  clip-path: inset(0 0 0 0);
+}
+
+/* ============================================================
+   歌词模式 · 手机端版式（2026-11-06）
+   ------------------------------------------------------------
+   参考 Mineradio 的「虚空」预设（无粒子 · 自定义背景）：
+   只留 封面 / 歌名 / 歌手 / 歌词，其余装饰全部收起。
+
+   这一节必须留在文件末尾：上面的竖屏媒体查询里
+   `.lyric-stage { height: min(56vh, 420px) }` 和 `.cover { width: 42vw }`
+   都是固定值，同特异性下「后写赢」，写前面会被顶回来。
+   ============================================================ */
+
+@media (max-width: 860px) {
+  /* 入口按钮只在窄屏出现；桌面端连元素都不用隐藏，基础规则就是 display:none */
+  .tv-mode-toggle { display: inline-flex; align-items: center; }
+  /* 空闲态（还没点歌）没有封面也没有歌词，这个按钮点了也没内容，直接收掉 */
+  .tv-stage.is-idle .tv-mode-toggle { display: none; }
+
+  /* ---------- 版式：上面一条「封面 + 歌名 / 歌手」，下面整块留给歌词 ----------
+     align-content 从 center 改成 stretch，第二行才能吃掉剩余高度；
+     不然 lyric-stage 还是 auto 高，syncRowHeight 量到的 clientHeight 是 0 */
+  .tv-stage.is-lyric {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: stretch;
+    row-gap: 14px;
+    /* 底部留出悬浮按钮的高度 + 安全区，最后一句歌词不会跑到按钮底下 */
+    padding: 20px 18px calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .tv-stage.is-lyric .deck {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 14px;
+    width: 100%;
+  }
+
+  /* 封面收成一张小方片：它是「正在放什么」的锚点，不该再占半个屏幕 */
+  .tv-stage.is-lyric .cover {
+    width: 68px;
+    height: 68px;
+    flex: 0 0 68px;
+    border-radius: 12px;
+    box-shadow:
+      0 8px 22px rgba(0, 0, 0, .55),
+      0 0 0 1px rgba(255, 255, 255, .12);
+  }
+
+  .tv-stage.is-lyric .deck-copy {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .tv-stage.is-lyric .deck-copy h1 {
+    font-size: calc(clamp(17px, 4.6vw, 24px) * var(--title-fit, 1));
+    -webkit-line-clamp: 1;
+  }
+  .tv-stage.is-lyric .deck-artist {
+    margin-top: 5px;
+    font-size: clamp(12px, 3.2vw, 15px);
+    color: rgba(255, 255, 255, .46);
+  }
+
+  /* 歌词吃掉剩余的全部高度 */
+  .tv-stage.is-lyric .lyric-stage {
+    grid-column: 1;
+    grid-row: 2;
+    height: auto;
+    min-height: 0;
+    align-self: stretch;
+  }
+  /* 当前句：这块屏幕上唯一的文字，字号直接按行高分配。
+     竖屏 5 行时行高约 137px，0.36 就是 49px —— 换成 vw 的话 6.2vw 只有 24px，
+     在 390 宽的屏上等于把整块留白全浪费了。
+     带上 --fit 是因为竖屏那条规则把 var(--fit) 丢了，超长句会被省略号截掉 */
+  .tv-stage.is-lyric .lyric-current {
+    font-size: calc(var(--row-h, 120px) * .36 * var(--lyric-scale) * var(--fit, 1));
+  }
+  .tv-stage.is-lyric .lyric-other {
+    font-size: calc(var(--row-h, 120px) * .21 * var(--lyric-scale) * var(--fit, 1));
+  }
+  /* 5 行时首尾各占 20%，遮罩再按 13% 收会把第一行切掉小半句 */
+  .tv-stage.is-lyric .lyric-stage {
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 9%, #000 91%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 9%, #000 91%, transparent 100%);
+  }
+  /* 无歌词时这块本来会整块空着 —— 让歌名信息居中补上，别留一片黑 */
+  .tv-stage.is-lyric .nolyric {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: center;
+  }
+
+  /* ---------- 歌词模式 + 无歌词 ----------
+     没有歌词可看时，.nolyric 里那套「歌名 / 歌手 / 波形 / 时间」是重复的：
+     歌名和歌手 deck 里已经有了，波形和时间就是用户要求收掉的「进度」。
+     所以反过来 —— 藏掉 .nolyric 自己，把 deck 还原出来挪到屏幕正中。 */
+  .tv-stage.is-lyric.is-nolyric {
+    grid-template-rows: minmax(0, 1fr);
+    align-content: center;
+  }
+  .tv-stage.is-lyric.is-nolyric .nolyric { display: none; }
+  /* 基础规则里 `.tv-stage.is-nolyric .deck-copy { display: none }` 是为了给 .nolyric
+     让位才藏的；这里 .nolyric 已经不显示了，必须把它放回来，否则整屏只剩一张封面 */
+  .tv-stage.is-lyric.is-nolyric .deck-copy {
+    display: block;
+    flex: 0 1 auto;
+    width: auto;
+  }
+  .tv-stage.is-lyric.is-nolyric .deck {
+    /* 整组居中：封面 + 文字当成一个整体摆在屏幕正中。
+       justify-content 在这里没用 —— .deck 自己就是 100% 宽的行，
+       居中的是它的子项，所以得用 gap + 自动外边距那套。
+       实测直接用 justify-content: center 时，deck-copy 吃掉剩余宽度，
+       视觉上整组还是偏左 */
+    justify-content: center;
+    gap: 20px;
+  }
+  .tv-stage.is-lyric.is-nolyric .cover {
+    width: 110px;
+    height: 110px;
+    flex: 0 0 110px;
+    border-radius: 16px;
+  }
+  .tv-stage.is-lyric.is-nolyric .deck-copy h1 {
+    font-size: calc(clamp(22px, 6.4vw, 34px) * var(--title-fit, 1));
+  }
+  .tv-stage.is-lyric.is-nolyric .deck-artist {
+    margin-top: 8px;
+    font-size: clamp(14px, 3.8vw, 18px);
+  }
+}
+
+/* 手机横屏：封面挪到左边一列，歌词在右，避免上下挤成两条 */
+@media (max-width: 860px) and (orientation: landscape) {
+  .tv-stage.is-lyric {
+    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    column-gap: 18px;
+    row-gap: 0;
+    padding: 16px 18px calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .tv-stage.is-lyric .deck {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+  }
+  .tv-stage.is-lyric .cover {
+    width: 118px;
+    height: 118px;
+    flex: 0 0 118px;
+  }
+  /* 竖屏那条规则写的是 width:auto + flex:1 1 auto，横屏下 .deck 变成纵向 flex，
+     flex:1 1 auto 在交叉轴上会把宽度收成内容的自然宽 —— 实测「说谎」只拿到 45.9px，
+     歌名稍长一点就折行。这里显式撑满这一列 */
+  .tv-stage.is-lyric .deck-copy {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+  .tv-stage.is-lyric .lyric-stage {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .tv-stage.is-lyric .nolyric {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  /* 横屏右下角不用让位给按钮，它在更下面的安全区里 */
+  .tv-stage.is-lyric { padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ---------- 歌词模式：当前句不做逐字扫光 ----------
+   手机端歌词模式是「安静看字」的场景：5 行大字，扫光会显得躁，
+   而且双层 DOM + 每帧 clip-path 在 3 倍屏上是纯负担。
+   rowHtml 在 store.lyricMode 下只出单层 .lyric-current.is-plain，
+   这里把颜色直接给满 —— 静态亮色，只跟着整块滚动。 */
+.lyric-current.is-plain {
+  color: #fff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+  /* 极长的句子由 JS 缩字号（--fit）兜底，这里不折行 */
+  white-space: nowrap;
+}

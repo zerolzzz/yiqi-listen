@@ -1,0 +1,94 @@
+{
+    "name": "yiqi-listen-desktop",
+    "version": "2.0.1",
+    "description": "一起听 · 局域网点歌房 Windows 桌面安装版（Electron + 内置 Node 运行时 + NSIS 单安装包）",
+    "productName": "一起听",
+    "author": "一起听",
+    "license": "UNLICENSED",
+    "private": true,
+    "main": "src/main.js",
+    "scripts": {
+        "start": "electron .",
+        "dist": "electron-builder --win --x64",
+        "verify": "node scripts/verify-build.mjs",
+        "dist:verified": "npm run dist && npm run verify"
+    },
+    "devDependencies": {
+        "electron": "35.7.5",
+        "electron-builder": "26.18.1"
+    },
+    "build": {
+        "appId": "com.yiqi.listen.desktop",
+        "productName": "一起听",
+        "copyright": "Copyright © 2026 一起听",
+        "directories": {
+            "output": "dist",
+            "buildResources": "build"
+        },
+        "files": [
+            "src/**/*",
+            "build/icon.ico",
+            "build/icon.png",
+            "build/installer.nsh",
+            "package.json"
+        ],
+        "extraResources": [
+            {
+                "from": "../lan",
+                "to": "lan",
+                "filter": [
+                    "*.mjs",
+                    "public/**/*"
+                ]
+            },
+            {
+                "from": "build/lx-worker.js",
+                "to": "public/lx-worker.js"
+            },
+            {
+                "from": "build/allow-lan-firewall.ps1",
+                "to": "build/allow-lan-firewall.ps1"
+            },
+            {
+                "from": "runtime",
+                "to": "runtime",
+                "filter": [
+                    "node.exe",
+                    "LICENSE",
+                    "LICENSE.md",
+                    "LICENSE.txt",
+                    "LICENSE.npm"
+                ]
+            },
+            {
+                "from": "build/yiqi-window-probe.exe",
+                "to": "build/yiqi-window-probe.exe"
+            }
+        ],
+        "win": {
+            "target": [
+                "nsis"
+            ],
+            "icon": "build/icon.ico",
+            "artifactName": "一起听-Setup-${version}.${ext}"
+        },
+        "nsis": {
+            "oneClick": false,
+            "allowToChangeInstallationDirectory": true,
+            "perMachine": false,
+            "createDesktopShortcut": true,
+            "createStartMenuShortcut": true,
+            "shortcutName": "一起听",
+            "language": "2052",
+            "installerLanguages": [
+                "zh_CN"
+            ],
+            "include": "build/installer.nsh",
+            "deleteAppDataOnUninstall": true,
+            "allowElevation": true,
+            "uninstallDisplayName": "一起听"
+        },
+        "compression": "maximum",
+        "asar": true
+    }
+}

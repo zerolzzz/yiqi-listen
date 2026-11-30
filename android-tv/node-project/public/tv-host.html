@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#08070A">
+  <meta name="color-scheme" content="dark">
+  <title>一起听 TV</title>
+  <style>
+    /* 首屏底色必须内联：外链 CSS 要等网络往返，这段时间 WebView 会画默认白底，
+       logo 一消失就是一片白 —— 用户说的"显示完 logo 白屏一会"就是这个。
+       这里用内联样式先把底和字色铺上，外链样式到了再覆盖。 */
+    html,body{margin:0;padding:0;background:#08070A;color:#fff;}
+    /* 首帧就绪前整屏不显示：HTML 先到、CSS/JS 后到，这段时间里静态的
+       播放/暂停/下一首按钮会以默认流式布局闪现（用户说的"右下角先冒出几个按钮"）。
+       先 opacity:0 压住，JS 首帧渲染完成加 body.booted 后再淡入，一次到位。 */
+    body{opacity:0;}
+    body.booted{opacity:1;transition:opacity .32s ease;}
+  </style>
+  <script>
+    /* 启动安全网：必须在所有样式和脚本之前运行。
+       投影仪/老电视的 WebView 版本不可控，一旦 CSS 或 JS 出兼容问题，
+       页面会变成纯黑——既不报错也没法排查。这里把错误直接画在屏幕最上层。 */
+    (function () {
+      var BUILD = "v2.27";
+      var diag = null;
+      var readySignalled = false;
+      var hasError = false;
+      var keepAfterReady = false;
+      var bootAt = Date.now();
+
+      function ensure() {
+        // 注意判 parentNode：ready() 会把提示条从 DOM 摘掉（节点引用还在），
+        // 之后如果再出真错误，必须重建并挂回去，否则错误写到脱离文档的节点上。
+        if (diag && diag.parentNode) return diag;
+        diag = document.getElementById("__boot_diag");
+        if (!diag) {
+          diag = document.createElement("div");
+          diag.id = "__boot_diag";
+          diag.setAttribute("style",
+            "position:fixed;left:0;top:0;width:100%;max-height:46%;overflow:auto;" +
+            "z-index:2147483647;padding:10px 16px;background:#B00020;color:#fff;" +
+            "font:13px/1.6 monospace;white-space:pre-wrap;word-break:break-all;text-align:left;");
+          (document.body || document.documentElement).appendChild(diag);
+          // 带指针/触屏的遥控器可以直接点掉
+          diag.onclick = function () {
+            if (window.__yiqiBoot && window.__yiqiBoot.dismiss) window.__yiqiBoot.dismiss();
+          };
+        }
+        return diag;
+      }
+
+      // 环境摘要：出现问题时这一行就能告诉我们 WebView 内核版本 / 视口尺寸
+      function envLine() {
+        var ua = String(navigator.userAgent || "");
+        var m = ua.match(/Chrome\/(\d+)/);
+        var w = window.innerWidth || document.documentElement.clientWidth || 0;
+        var h = window.innerHeight || document.documentElement.clientHeight || 0;
+        var dpr = window.devicePixelRatio || 1;
+        var sw = (window.screen && window.screen.width) || 0;
+        var sh = (window.screen && window.screen.height) || 0;
+        return "[" + BUILD + "] 内核 " + (m ? "Chrome " + m[1] : "未知") +
+          " · 视口 " + w + "x" + h + " · 像素比 " + dpr +
+          " · 屏幕 " + sw + "x" + sh;
+      }
+
+      function report(msg, color, soft, keep) {
+        try {
+          if (!soft) hasError = true;
+          if (keep) keepAfterReady = true;
+          var el = ensure();
+          if (color) el.style.background = color;
+          var head = el.textContent ? "" : envLine() + "\n";
+          // 一定要能关掉：投影仪只有遥控器，不然这行字会一直糊在画面中间
+          var tail = el.__tail ? "" : "\n（按遥控器任意键 / 点一下即可关闭）";
+          if (!el.__tail) el.__tail = true;
+          el.textContent = el.textContent + head + msg + tail + "\n";
+          if (!el.__timer) {
+            el.__timer = setTimeout(function () {
+              if (el && el.parentNode) el.parentNode.removeChild(el);
+            }, 20000);
+          }
+        } catch (e) { /* ignore */ }
+      }
+
+      // 首帧看门狗：脚本如果静默死掉（或被老内核拦住根本没跑），
+      // 页面就是一块纯黑。10 秒还没报 ready 就自己把原因写在屏幕上。
+      function armWatchdog() {
+        setTimeout(function () {
+          if (readySignalled || hasError) return;
+          // 脚本没按时 ready 也把界面放出来，否则 body.opacity:0 会让错误提示一起隐身
+          try { document.body.classList.add("booted"); } catch (e) { }
+          report("[启动超时] 页面脚本 10 秒内没有完成初始化，界面停在黑屏。" +
+            "多半是 WebView 内核过旧或脚本被系统拦截。", "#B00020", true);
+        }, 10000);
+      }
+
+      window.__yiqiBoot = {
+        build: BUILD,
+        report: report,
+        dismiss: function () {
+          // 投影仪只有遥控器，没有鼠标，点不掉提示条。所以给一个 dismiss()，
+          // 由按键处理调用：用户一按遥控器就收起来，不会一直糊在画面上。
+          try {
+            var el = document.getElementById("__boot_diag");
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+          } catch (e) { }
+          diag = null;
+          hasError = false;
+          keepAfterReady = false;
+        },
+        ready: function () {
+          readySignalled = true;
+          // 首帧就绪：撤掉整屏压暗，淡入主界面（配合 head 里 body.opacity 的过渡）。
+          try { document.body.classList.add("booted"); } catch (e) { }
+          // 只撤掉"看门狗超时"这类临时提示；真正的错误（hasError）
+          // 和自愈告警（keepAfterReady）都留着，方便回传定位。
+          if (diag && !hasError && !keepAfterReady) {
+            try { diag.parentNode.removeChild(diag); } catch (e) { }
+          }
+        },
+        text: function () { return diag ? diag.textContent : ""; }
+      };
+
+      window.addEventListener("error", function (e) {
+        var t = e && e.target;
+        if (t && t !== window && t.tagName) {
+          var tag = String(t.tagName).toUpperCase();
+          // 音视频加载失败不算"页面坏了"：CDN 403、代理超时都会报 event，
+          // 但它不该弹红条盖住歌词（以前这里一律当成资源失败，播放一出错整屏就红了）。
+          // 真正需要红条的是脚本/样式/字体这类"缺了就白屏"的资源。
+          if (tag === "AUDIO" || tag === "VIDEO" || tag === "TRACK") return;
+          report("[资源加载失败] " + tag + " " + String(t.src || t.href || "").slice(0, 120));
+          return;
+        }
+        report("[脚本错误] " + (e.message || e.type) + " @" + String(e.filename || "").split("/").pop() + ":" + (e.lineno || 0));
+      }, true);
+      window.addEventListener("unhandledrejection", function (e) {
+        var r = e && e.reason;
+        report("[异步异常] " + ((r && r.message) || r));
+      });
+
+      if (document.addEventListener) {
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", armWatchdog);
+        else armWatchdog();
+      } else {
+        setTimeout(armWatchdog, 0);
+      }
+      window.__yiqiBootAt = bootAt;
+    })();
+  </script>
+  <link rel="preload" href="/fonts/yh-400.woff2?v=20261027-v27" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css?v=20261027-v27">
+  <link rel="stylesheet" href="/tv-host.css?v=20261101-v28">
+</head>
+<body>
+
+<script>
+  /* flex gap 探测 —— 必须放在 body 最前面，赶在首屏绘制之前定类，避免闪一下再回流。
+     投影仪/老电视的 WebView 是 Chrome 66，flex 的 gap 要 Chrome 84 才有；
+     可 gap 对 grid 又是支持的，所以 CSS.supports("gap","10px") 会误判成"支持"。
+     只能真放两个 10px 方块量一下总宽：现代内核 30px，老内核 20px。 */
+  (function () {
+    try {
+      var probe = document.createElement("div");
+      probe.setAttribute("style", "display:flex;gap:10px;position:absolute;top:-9999px;left:-9999px;visibility:hidden;");
+      var a = document.createElement("i");
+      var b = document.createElement("i");
+      a.setAttribute("style", "display:block;width:10px;height:10px;");
+      b.setAttribute("style", "display:block;width:10px;height:10px;");
+      probe.appendChild(a);
+      probe.appendChild(b);
+      document.body.appendChild(probe);
+      var wide = probe.getBoundingClientRect().width;
+      document.body.removeChild(probe);
+      if (!(wide >= 29)) document.documentElement.className += " no-flex-gap";
+    } catch (e) {
+      // 探测失败就按"不支持"处理：多补一圈 margin 比挤在一起好看
+      document.documentElement.className += " no-flex-gap";
+    }
+  })();
+</script>
+
+<div class="boot" id="bootScreen">
+  <div class="boot-inner">
+    <div class="boot-mark">
+      <svg viewBox="0 0 32 32" width="68" height="68" fill="none" aria-hidden="true">
+        <path d="M12.6 23.1V9.3c0-.57.39-1.06.93-1.2l11.4-3c.7-.19 1.39.35 1.39 1.08v13.9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <ellipse cx="9.9" cy="24" rx="4" ry="3.3" transform="rotate(-17 9.9 24)" fill="currentColor"/>
+        <ellipse cx="23.7" cy="21.2" rx="4" ry="3.3" transform="rotate(-17 23.7 21.2)" fill="currentColor"/>
+      </svg>
+    </div>
+    <div class="boot-name">一起听</div>
+    <div class="boot-wait"><span class="boot-dot"></span>正在连接客厅主机…</div>
+    <div class="boot-fail-line">连不上主机<small>请确认主机已开机，并且和电视在同一个 Wi-Fi</small></div>
+    <div class="boot-room">MONET AUDIO LAB</div>
+  </div>
+</div>
+
+<!-- ================= 主界面：顶栏 + 当前播放 + 队列 + 底栏 ================= -->
+<div class="tv-shell">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path d="M12.6 23.1V9.3c0-.57.39-1.06.93-1.2l11.4-3c.7-.19 1.39.35 1.39 1.08v13.9"
+                stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <ellipse cx="9.9" cy="24" rx="4" ry="3.3" transform="rotate(-17 9.9 24)" fill="currentColor"/>
+          <ellipse cx="23.7" cy="21.2" rx="4" ry="3.3" transform="rotate(-17 23.7 21.2)" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <strong>一起听</strong>
+        <small>MONET AUDIO LAB</small>
+      </div>
+    </div>
+
+    <div class="top-right">
+      <div class="status-bar">
+        <span class="seg room room-pill"><span class="dot"></span><span id="roomName">客厅 · 一起听</span></span>
+        <span class="seg" id="onlineCount"><b>0</b>人在线</span>
+        <span class="seg queue" id="queuePill"><b>0</b>首待播</span>
+      </div>
+      <button id="themeButton" class="theme-btn" type="button" aria-label="切换主题">
+        <svg class="i-moon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M20.2 13.6A8.2 8.2 0 1 1 10.4 3.8a6.6 6.6 0 0 0 9.8 9.8Z"
+                stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        </svg>
+        <svg class="i-sun" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.1" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M12 2.8v2.1M12 19.1v2.1M4.5 4.5l1.5 1.5M18 18l1.5 1.5M2.8 12h2.1M19.1 12h2.1M4.5 19.5 6 18M18 6l1.5-1.5"
+                stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="main-grid">
+    <section class="now-card" aria-label="当前播放">
+      <div class="now-top">
+        <div class="cover" id="currentCover" role="img" aria-label="专辑封面">
+          <span>♪</span>
+        </div>
+        <div class="now-copy">
+          <span class="tag" id="currentSource">正在播放</span>
+          <h1 id="currentTitle">房间已就绪</h1>
+          <p class="byline" id="currentArtist">用手机扫码点一首歌</p>
+          <div class="now-side">
+            <div class="side-item"><span>音源</span><strong>本地曲库</strong></div>
+            <div class="side-item"><span>音质</span><strong id="currentQuality">—</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lyric-peek" id="lyrics" aria-live="polite">
+        <p class="side" id="lyricPrev"></p>
+        <p class="cur">
+          <span class="peek-lyr">
+            <span class="peek-line peek-idle" id="lyricCurrent">等待歌词</span>
+          </span>
+        </p>
+        <p class="side" id="lyricNext"></p>
+      </div>
+
+      <div class="timeline">
+        <div class="wbar" id="wbar" role="slider" aria-label="播放进度">
+          <div class="wbars" id="wbars"></div>
+          <div class="wdot" id="wdot"></div>
+        </div>
+        <div class="time-row">
+          <span id="elapsed">0:00</span>
+          <span class="mid" id="queueSummary">本场已点 0 首</span>
+          <span id="duration">0:00</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="ctrl repeat" id="repeatButton" type="button" aria-label="循环方式" title="列表循环 / 单曲循环 / 不循环">
+          <svg width="25" height="25" viewBox="0 0 24 24" fill="none">
+            <path d="M17 3.6 20.4 7 17 10.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M20.4 7H7.6A4 4 0 0 0 3.6 11v.6M7 20.4 3.6 17 7 13.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M3.6 17h12.8a4 4 0 0 0 4-4v-.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <i class="badge1">1</i>
+        </button>
+        <button class="play" id="playPause" type="button" aria-label="播放/暂停">
+          <svg class="i-pause" width="32" height="32" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="8.1" y="5" width="3.4" height="14" rx="1.7" fill="currentColor"/>
+            <rect x="12.5" y="5" width="3.4" height="14" rx="1.7" fill="currentColor"/>
+          </svg>
+          <svg class="i-play" width="32" height="32" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M8.8 5.2 18.6 12 8.8 18.8V5.2Z" fill="currentColor"/>
+          </svg>
+        </button>
+        <button class="ctrl" id="skipButton" type="button" aria-label="下一曲">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <path d="M6 5.5v13L14.8 12 6 5.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M18 5v14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <aside class="queue-card" aria-label="点歌队列">
+      <div class="q-head">
+        <h2>点歌队列</h2>
+        <span id="queueCount">共 0 首</span>
+        <button class="q-refresh" id="refreshButton" type="button" aria-label="刷新队列">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+            <path d="M20 11a8 8 0 1 0-2.3 5.6M20 5v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+      <ul class="q-list" id="queueList">
+        <li class="q-empty">还没有人点歌</li>
+      </ul>
+      <button class="more-btn" id="queueMore" type="button">查看完整队列</button>
+    </aside>
+  </main>
+
+  <footer class="bottom-bar">
+    <div class="qr-card">
+      <div class="qr-box"><img id="qrImage" src="/api/connect-qr.svg" alt="扫码点歌"></div>
+      <div class="qr-copy">
+        <strong>手机扫码点歌</strong>
+        <span id="qrAddress" class="qr-addr"></span>
+        <span id="statusLine" class="qr-status"></span>
+      </div>
+      <div class="qr-stats">
+        <div class="stat"><span>已连设备</span><strong id="onlineDevices">0<small>台</small></strong></div>
+        <div class="stat"><span>今日已播</span><strong id="playedToday">0<small>首</small></strong></div>
+      </div>
+    </div>
+    <div class="action-row">
+      <button class="action-btn vol-mini" id="volumeButton" type="button" aria-label="静音">
+        <svg class="i-vol-on" width="19" height="19" viewBox="0 0 24 24" fill="none">
+          <path d="M4 9.4h3.4L12 5.6v12.8L7.4 14.6H4V9.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M15.6 9.4a3.6 3.6 0 0 1 0 5.2M18.2 7a7 7 0 0 1 0 10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <svg class="i-vol-off" width="19" height="19" viewBox="0 0 24 24" fill="none">
+          <path d="M4 9.4h3.4L12 5.6v12.8L7.4 14.6H4V9.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M16 10.2l4.2 4.2M20.2 10.2 16 14.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <span class="vol-num" id="volumeValue">--</span>
+      </button>
+      <button class="action-btn" id="sourceButton" type="button">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+          <path d="M4 9v6h3l5 4V5L7 9H4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M16.5 9.2a4 4 0 0 1 0 5.6M19 6.6a7.6 7.6 0 0 1 0 10.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        音源
+      </button>
+      <button class="action-btn" id="lyricsModeButton" type="button">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+          <path d="M4 7h11M4 12h8M4 17h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <span id="lyricsModeLabel">歌词模式</span>
+      </button>
+      <button class="action-btn danger" id="exitButton" type="button">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+          <path d="M15 17l5-5-5-5M20 12H9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M12 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        退出房间
+      </button>
+    </div>
+  </footer>
+</div>
+
+<!-- ================= 歌词模式 ================= -->
+<div class="lyrics-mode" id="lyricsMode" aria-label="歌词模式">
+  <div class="lm-canvas">
+    <div class="lm-wash" id="lmBg"></div>
+    <div class="art-glow"></div>
+    <div id="lmScrim" style="position:absolute;inset:0;pointer-events:none;"></div>
+
+    <div class="lm-left">
+      <div class="cover-stage">
+        <div class="lm-cover" id="lmCover" role="img" aria-label="专辑封面">
+          <div class="arc2"></div>
+          <div class="sheen"></div>
+        </div>
+      </div>
+      <div class="lm-meta">
+        <h1 class="lm-title" id="lmTitle">—</h1>
+        <p class="lm-artist" id="lmArtist"></p>
+        <div class="wbar" id="wbar2" role="slider" aria-label="播放进度">
+          <div class="wbars" id="wbars2"></div>
+          <div class="wdot" id="wdot2"></div>
+        </div>
+        <div class="wtimes"><span id="lmElapsed">0:00</span><span id="lmDuration">0:00</span></div>
+      </div>
+    </div>
+
+    <div class="lm-right">
+      <div class="lm-lines" id="lmLines"></div>
+
+      <div class="lm-player">
+        <h2 class="p-title" id="lmPlayerTitle">—</h2>
+        <p class="p-sub" id="lmPlayerArtist"></p>
+        <div class="wbar p-wbar" id="wbar3" role="slider" aria-label="播放进度">
+          <div class="wbars" id="wbars3"></div>
+          <div class="wdot" id="wdot3"></div>
+        </div>
+        <div class="wtimes"><span id="lmPlayerElapsed">0:00</span><span id="lmPlayerDuration">0:00</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 浮层 / 组件 ================= -->
+<div class="mo" id="mo">
+  <div id="sourceModal" class="hidden">
+  <div class="mo-card" id="moSource" role="dialog" aria-modal="true" aria-label="选择音源">
+    <button class="mo-x" data-mo-close type="button" aria-label="关闭">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    </button>
+    <h3>音源</h3>
+    <p class="mo-sub">导入 LX 音源脚本即可换源。手机扫码能直接传过来，也可以在这台机器上选文件。</p>
+    <p class="src-current"><span id="sourceCurrentName">当前音源：正在读取…</span></p>
+    <div class="src-group" style="border-top:0;padding-top:2px;margin-top:14px;">
+      <h4>导入自定义音源（LX）</h4>
+      <div class="src-import-row">
+        <img id="sourceQrImage" class="src-qr" alt="">
+        <div class="src-import-copy">
+          <div class="src-actions">
+            <button id="sourcePick" class="mo-btn" type="button">选择音源文件</button>
+            <button id="sourceSave" class="mo-btn prim" type="button">保存并启用</button>
+          </div>
+          <textarea id="sourceCodeInput" class="src-code" spellcheck="false" placeholder="也可以直接粘贴 LX 音源脚本"></textarea>
+        </div>
+      </div>
+      <div class="src-foot"><span id="sourceStatus">支持 LX 音源 .js 文件、粘贴或手机扫码导入</span></div>
+      <button id="sourceClose" type="button" class="hidden-by-design"></button>
+    </div>
+  </div>
+  </div>
+
+  <div id="exitModal" class="hidden">
+  <div class="mo-card narrow" id="moExit" role="dialog" aria-modal="true" aria-label="退出房间">
+    <h3>要退出这个房间吗？</h3>
+    <p class="mo-sub">退出后客厅这块屏幕会停止播放，其他人的点歌请求也会一起失效。</p>
+    <p class="mo-sub note">点歌队列不会丢，下次进来还在。</p>
+    <div class="mo-btns">
+      <button class="mo-btn" id="exitCancel" type="button" data-mo-close>再想想</button>
+      <button class="mo-btn danger" id="exitConfirm" type="button">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M15 17l5-5-5-5M20 12H9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        退出房间
+      </button>
+    </div>
+  </div>
+  </div>
+</div>
+
+<div class="mo" id="queueOverlay" role="dialog" aria-modal="true" aria-label="完整点歌队列">
+  <div class="mo-card" id="queueOverlayCard">
+    <button class="mo-x" id="queueOverlayClose" type="button" aria-label="关闭">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    </button>
+    <h3>完整点歌队列</h3>
+    <ul class="q-list" id="queueOverlayList"><li class="q-empty">还没有人点歌</li></ul>
+  </div>
+</div>
+
+<audio id="hostAudio" preload="auto"></audio>
+<audio id="hostAudioNext" preload="auto"></audio>
+<div id="toast" class="toast" role="status"></div>
+<input id="sourceFileInput" type="file" accept=".js,text/javascript,application/javascript" class="hidden-by-design">
+<div id="progress" class="hidden-by-design"></div>
+<div class="hidden-by-design">
+  <button id="prevButton" type="button"></button>
+  <button id="queueButton" type="button"></button>
+</div>
+
+<script src="/tv-host.js?v=20261101-v28"></script>
+
+<script>
+  /* 布局自检 + 自愈。
+     老 WebView 不支持某些 CSS（比如 inset 简写）时，.tv-shell 的 fixed 定位会没有
+     上下左右和尺寸，高度塌成 0，再被 overflow:hidden 把内容全部裁掉 —— 屏幕就是纯黑。
+     另一种黑屏是画布本身缩成 0 或跑出视口（--tv-scale 没写进去 / transform 失效，
+     元素停在 top:50%/left:50% 没被 translate 拉回中心）。
+     这两种都在这里量一次真实尺寸和位置，坏了就用内联样式强行修正，绕过不兼容的 CSS。 */
+  (function () {
+    var reported = false;
+    var fixed = false;
+    function warn(m) {
+      if (reported) return;
+      reported = true;
+      if (window.__yiqiBoot && window.__yiqiBoot.report) {
+        // soft=true（不算致命错误）+ keep=true（别被 ready() 立刻撤掉）
+        window.__yiqiBoot.report(m, "#8A6D00", true, true);
+        var el = document.getElementById("__boot_diag");
+        if (el) {
+          // 布局已经修好了，缩小成一条窄提示，别挡住刚恢复的画面
+          el.style.maxHeight = "14%";
+          el.style.fontSize = "12px";
+          el.style.padding = "6px 14px";
+        }
+        setTimeout(function () {
+          var node = document.getElementById("__boot_diag");
+          if (node && node.parentNode) node.parentNode.removeChild(node);
+        }, 15000);
+      }
+    }
+    function verify() {
+      var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (!vw || !vh) return;
+      var shell = document.querySelector(".tv-shell");
+      var bad = [];
+
+      if (!shell) {
+        bad.push("缺少 .tv-shell");
+      } else {
+        var sr = shell.getBoundingClientRect();
+        if (sr.width < vw * 0.5 || sr.height < vh * 0.5) {
+          bad.push("tv-shell 只有 " + Math.round(sr.width) + "x" + Math.round(sr.height) + "（视口 " + vw + "x" + vh + "）");
+        }
+      }
+
+      if (!bad.length || fixed) return;
+      fixed = true;
+
+      if (shell) {
+        shell.style.setProperty("position", "fixed", "important");
+        shell.style.setProperty("top", "0", "important");
+        shell.style.setProperty("left", "0", "important");
+        shell.style.setProperty("right", "auto", "important");
+        shell.style.setProperty("bottom", "auto", "important");
+        shell.style.setProperty("width", vw + "px", "important");
+        shell.style.setProperty("height", vh + "px", "important");
+        shell.style.setProperty("overflow", "hidden", "important");
+        // 必须清掉 transform：.tv-shell 原本靠 translate(-50%,-50%) 居中，
+        // 上面已经把 top/left 改回 0,0，如果 transform 还在，元素会被推到
+        // 屏幕左上角外（-50% of 自身宽高），画面只剩右下角四分之一。
+        shell.style.setProperty("transform", "none", "important");
+      }
+      warn("[已自动修复布局] " + bad.join(" / "));
+    }
+    function boot() {
+      verify();
+      setTimeout(verify, 400);
+      setTimeout(verify, 1600);
+      setTimeout(verify, 3200);
+      window.addEventListener("resize", function () { fixed = false; setTimeout(verify, 300); });
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+    else boot();
+  })();
+</script>
+</body>
+</html>

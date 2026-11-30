@@ -1,0 +1,445 @@
+/* ============================================================
+   一起听 · 桌面歌词（独立透明窗）
+   ------------------------------------------------------------
+   设计来源：TaskbarLyrics 的 Web/Lyrics/style.css
+   - 每行文字 = base / stroke / scan 三层同文本叠加：
+       base  底色（未唱到）
+       stroke 描边（-webkit-text-stroke，垫在底下做外描边）
+       scan  渐变高亮（background-clip:text + clip-path 从左露出）
+     逐字进度只改 --lg-scan 一个变量，字本身不重排。
+   - 只动画 transform / opacity / 背景色，不动 height、font-size
+     （字号变化只在「内容更换后重排」时发生一次，不参与滚动动画）。
+   - 窗口背景全透明：桌面/壁纸直接透出来，只有字和可选背景板。
+   ============================================================ */
+
+:root {
+  /* 行高与字号由 desktop-lyrics.js 按窗口实际高度写入（单行铺满视口），
+     这里的值是兜底。 */
+  --lg-row: 220px;
+  --lg-font: 114px;
+  /* 描边只留很薄的一圈：以前 0.085em + rgba(13,15,28,.88) 那圈深色粗边
+     在浅色桌面上会糊成一坨黑轮廓，字号一大尤其难看。现在压到 0.045em、
+     半透明黑，只负责把字从浅背景里「托」出来，不抢字形。 */
+  --lg-stroke: 0.045em;
+  --lg-stroke-color: rgba(0, 0, 0, 0.5);
+  /* 配色改成纯白单色，靠「亮度差」区分唱到/没唱到：
+     没唱到 = 46% 白，唱到 = 纯白。不再用黄→粉渐变（用户反馈刺眼、发脏）。 */
+  --lg-muted: rgba(255, 255, 255, 0.46);
+  --lg-active-base: rgba(255, 255, 255, 0.46);
+  --lg-active-a: #ffffff;
+  --lg-active-b: #ffffff;
+  --lg-trans: rgba(255, 255, 255, 0.6);
+  --lg-scan: 0%;
+  /* 流光：主辉光 / 外雾颜色与影院底栏同一套（纯白，靠亮度区分）。
+     半径在下面的 .lg-ch>em/s 里按 em 写，跟着桌面可变字号等比放大。 */
+  --lg-glow: rgba(255, 255, 255, 0.95);
+  --lg-panel-bg: rgba(11, 13, 21, 0.44);
+  --lg-panel-border: rgba(255, 255, 255, 0.07);
+  /* 面板底色的浓淡由主进程的材质设置驱动（0.15 ~ 0.92）。
+     只有 solid 档会用到它，blur / acrylic 是系统合成，页面必须保持全透明。 */
+  --lg-panel-alpha: 0.62;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Source Han Sans SC",
+    system-ui, sans-serif;
+  /* 透明窗不要默认拖拽整个文档 */
+  -webkit-app-region: no-drag;
+}
+
+body {
+  display: flex;
+}
+
+.panel {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  border-radius: 16px;
+  cursor: grab;
+  background-color: transparent;
+  box-shadow: 0 0 0 0 rgba(0, 0, 0, 0);
+  transition: background-color 180ms ease-out, box-shadow 180ms ease-out, opacity 180ms ease-out;
+}
+
+.panel:active {
+  cursor: grabbing;
+}
+
+/* 锁定（鼠标穿透）后光标不该再暗示可拖拽；主进程同时开了
+   setIgnoreMouseEvents(true)，这里只是视觉一致性。 */
+body[data-locked="true"] .panel {
+  cursor: default;
+}
+
+/* 只有 solid 档由页面自己画板子。blur / acrylic 是系统在窗口底下合成的，
+   页面再叠一层 rgba 底色就等于「雾上加雾」，画面整体会发灰 —— 所以
+   data-material 是 blur/acrylic 时 must 保持完全透明，只留一圈内描边把
+   面板边界勾出来，否则文字看着是浮在桌面上的、没有容器感。 */
+.panel.has-bg {
+  background-color: rgb(11 13 21 / var(--lg-panel-alpha));
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--lg-panel-border);
+}
+
+body[data-material="blur"] .panel,
+body[data-material="acrylic"] .panel {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+/* 全屏让位时降低存在感：窗口这时已经降到普通层、被全屏应用盖住，
+   这一步只是防止「退出全屏」那一瞬间突然整块亮起来刺眼。 */
+body[data-yielded="true"] .panel {
+  opacity: 0.6;
+}
+
+.viewport {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  box-sizing: border-box;
+}
+
+/* 滚动中给上下边缘做渐隐，避免行「硬切」在容器边界上 */
+.viewport.is-rolling {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 12%,
+    #000 88%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%);
+}
+
+.track {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  will-change: transform;
+}
+
+.row {
+  width: 100%;
+  height: var(--lg-row);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  /* 单行模式：这一行永远是当前句，不需要靠半透明区分前后句。 */
+  opacity: 1;
+  transition: opacity 200ms ease-out;
+}
+
+.row.is-active {
+  opacity: 1;
+}
+
+/* ---------- 单行文本三层 ---------- */
+
+.line {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  font-size: calc(var(--lg-font) * var(--fit, 1) * var(--tr-scale, 1));
+  line-height: 1.08;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+/* 当前句：放大一点点、加粗，靠字形而不是靠字号跳变 */
+.row.is-active .line {
+  font-weight: 700;
+  letter-spacing: 0.015em;
+}
+
+.line-base {
+  position: relative;
+  display: block;
+  color: var(--lg-muted);
+  text-shadow: 0 2px 7px rgba(0, 0, 0, 0.55);
+}
+
+.row.is-active .line-base {
+  color: var(--lg-active-base);
+}
+
+.line-stroke,
+.line-scan {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: block;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* 外描边：stroke 居中画在字形轮廓上，内半边被上层 base 盖住，
+   剩下的就是一圈干净的外描边（等于 TaskbarLyrics 的 DrawPath 描边）。 */
+.line-stroke {
+  color: transparent;
+  -webkit-text-stroke: var(--lg-stroke) var(--lg-stroke-color);
+}
+
+/* 逐字填充层：渐变文字 + 从左露出的裁剪 */
+.line-scan {
+  color: transparent;
+  background-image: linear-gradient(92deg, var(--lg-active-a) 0%, var(--lg-active-b) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  clip-path: inset(0 calc(100% - var(--lg-scan, 0%)) 0 0);
+  /* 90ms 线性过渡把 1 秒级的进度采样抹平，字之间不会一格一格跳
+     （对应 TaskbarLyrics 的 --word-scan-progress 90ms linear） */
+  transition: clip-path 90ms linear;
+}
+
+.row:not(.is-active) .line-scan {
+  display: none;
+}
+
+/* ---------- 逐字流光（移植影院底栏的 wordGlow 三层结构） ----------
+
+   有逐字时间轴（yrc）的当前句，用和影院完全一样的 <b>/<em>/<s> 三层：
+     b  正文（未出场 opacity:0，出场到 1）
+     em 主辉光（字形透明，只留 text-shadow，opacity:--lg-g）
+     s  外雾（更大半径，opacity:--lg-g*0.7）
+   逐帧只改 CSS 变量 --lg-g/--lg-o/--lg-y/--lg-s/--lg-r，不碰阴影半径、
+   不碰 DOM，避开「逐帧重画阴影」的性能坑；也没有 filter:blur，
+   否则辉光会被 filter region 切成方块（影院踩过的坑）。
+   半径按 em 写：桌面字号从 16 到 200px 可变，em 让光晕跟着等比缩放。 */
+.line.is-flux {
+  /* 流光字的基线对齐与留白交给 .lg-chars，line 本身不再需要扫描渐变 */
+  white-space: nowrap;
+  /* 旧三层的字色来自 .line-base（--lg-muted/--lg-active-base）和 .line-scan 的
+     background-clip 渐变；换成流光后这俩都不在了，.lg-ch>b 的 color:inherit
+     会一路继承到 body 的默认黑色。这里显式指定正文色，否则字是黑的、只有辉光发白。 */
+  color: var(--lg-active-a);
+}
+
+.lg-chars {
+  display: inline-block;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.lg-ch {
+  position: relative;
+  display: inline-block;
+  --lg-g: 0;
+  --lg-o: 1;
+  --lg-y: 0;
+  --lg-s: 1;
+  --lg-r: 0;
+  /* --lg-y 沿用影院的数值（22px 字下的像素：出场位移 15、呼吸 ±1.6）。
+     桌面字号可变，按 22px 基准折成 em：1px ≈ 0.045em，位移比例才和影院一致。 */
+  transform: translate3d(0, calc(var(--lg-y) * 0.045em), 0) scale(var(--lg-s)) rotate(calc(var(--lg-r) * 1deg));
+  transform-origin: 50% 78%;
+  will-change: transform, opacity;
+}
+.lg-ch[data-space] { min-width: 0.3em; }
+.lg-ch > b { font-weight: inherit; color: inherit; opacity: 1; }
+.row.is-active .lg-ch > b { opacity: var(--lg-o); }
+.lg-ch > em,
+.lg-ch > s {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-style: normal;
+  font-weight: inherit;
+  text-decoration: none;
+  white-space: pre;
+  color: transparent;
+  pointer-events: none;
+  opacity: var(--lg-g);
+}
+/* 主辉光：近/中/远三层，约 .18em/.42em/.78em */
+.lg-ch > em { text-shadow: 0 0 0.18em var(--lg-glow), 0 0 0.42em var(--lg-glow), 0 0 0.78em var(--lg-glow); }
+/* 外雾：把光再推远一层，做出光源感 */
+.lg-ch > s { opacity: calc(var(--lg-g) * 0.7); text-shadow: 0 0 0.6em var(--lg-glow), 0 0 1.45em var(--lg-glow); }
+
+/* 流光句激活时，line-stroke 让位：描边垫在最底，正文 b 自己够亮，
+   再叠描边会和辉光打架，当前句直接撤掉。 */
+.row.is-active .line.is-flux .line-stroke { display: none; }
+
+/* ---------- 译文 ---------- */
+
+.trans {
+  display: none;
+  max-width: 100%;
+  margin-top: 0.1em;
+  font-size: calc(var(--lg-font) * 0.4);
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--lg-trans);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row.has-trans .trans {
+  display: block;
+}
+
+/* 当前句带译文时把正文缩到 76%，让「原文 + 译文」正好落在同一行高里，
+   行高因此恒定不变 —— 译文开关不会引发滚动轨道重排。 */
+.row.is-active.has-trans {
+  --tr-scale: 0.76;
+}
+
+/* ---------- 占位（无歌 / 无词） ---------- */
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px;
+  font-size: calc(var(--lg-font) * 0.5);
+  font-weight: 500;
+  color: rgba(226, 233, 248, 0.7);
+  text-shadow: 0 2px 7px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.placeholder.is-visible {
+  display: flex;
+}
+
+/* 场景层切换：整块淡出淡入，不做翻滚 */
+.viewport.is-layer-switching .track,
+.viewport.is-layer-switching .placeholder {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+/* ---------- 右下角缩放手柄 ---------- */
+
+.resize-grip {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  cursor: nwse-resize;
+  transition: opacity 180ms ease-out;
+  /* 用两道 45° 斜纹示意可拖，避免依赖图片资源 */
+  background-image: linear-gradient(
+      135deg,
+      transparent 0 46%,
+      rgba(255, 255, 255, 0.55) 46% 54%,
+      transparent 54% 100%
+    ),
+    linear-gradient(135deg, transparent 0 66%, rgba(255, 255, 255, 0.38) 66% 74%, transparent 74% 100%);
+}
+
+.panel:hover .resize-grip {
+  opacity: 1;
+}
+
+body[data-locked="true"] .resize-grip {
+  display: none;
+}
+
+/* ---------- 行态：署名行弱化、已唱过的行淡出 ---------- */
+
+/* 作词/作曲这类署名行照常显示但不抢戏（lyrics.js 用 credit 标记） */
+.row.is-credit .line-base {
+  color: rgba(214, 222, 240, 0.46);
+}
+
+.row.is-credit .line {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+/* 署名行也走逐字结构（排版和歌词一致），但墨色压一档、字距拉开：
+   它是字幕不是唱词。字号在 fitRow 里收到 0.46。 */
+.row.is-credit .line.is-flux {
+  color: rgba(214, 222, 240, 0.72);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.row.is-done {
+  opacity: 0.42;
+}
+
+/* ---------- 右键菜单 ---------- */
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 168px;
+  padding: 6px;
+  border-radius: 10px;
+  background-color: rgba(18, 21, 30, 0.94);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.46), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 13px;
+  cursor: default;
+}
+
+.menu[hidden] {
+  display: none;
+}
+
+.menu-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: rgba(236, 242, 252, 0.9);
+  font: inherit;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: default;
+  white-space: nowrap;
+}
+
+.menu-item:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line-scan,
+  .row,
+  .panel {
+    transition: none !important;
+  }
+  /* 关掉动效时，逐字仍按亮度唱，但不起跳动/悬浮/旋转 */
+  .lg-ch {
+    transform: none !important;
+  }
+}

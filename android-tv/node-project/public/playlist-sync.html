@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script>
+(function () {
+  function applyScale() {
+    try {
+      var w = window.innerWidth || document.documentElement.clientWidth || 420;
+      var s = Math.max(0.85, Math.min(1.15, w / 420));
+      document.documentElement.style.fontSize = (16 * s).toFixed(2) + "px";
+    } catch (e) {}
+  }
+  applyScale();
+  window.addEventListener("resize", applyScale);
+  window.addEventListener("orientationchange", function () { setTimeout(applyScale, 200); });
+})();
+</script>
+  <meta name="theme-color" content="#0b1116">
+  <title>一起听 · 歌单同步</title>
+  <link rel="preload" href="/fonts/yh-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css?v=20261027">
+  <link rel="stylesheet" href="/index.css?v=20261027b">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M9 3v10.55A4 4 0 1 0 11 17V7h6V3H9z"/></svg></span>
+      <div>
+        <h1>歌单同步</h1>
+        <span id="roomName">正在连接点歌房…</span>
+      </div>
+    </div>
+    <a class="back-link" href="/">← 返回点歌</a>
+  </header>
+
+  <main class="page">
+    <section class="search-panel">
+      <div class="section-heading"><h2>导入歌单</h2></div>
+      <p class="hint">粘贴各大音乐平台的公开歌单分享链接（网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕 / B站），识别后即可一键点歌。</p>
+      <div class="search-row">
+        <input id="playlistInput" type="text" placeholder="粘贴歌单分享链接" autocomplete="off">
+        <button id="playlistImport" type="button">导入</button>
+      </div>
+      <div id="playlistStatus" class="status-line"></div>
+    </section>
+
+    <section class="queue-panel">
+      <div class="section-heading"><h2>我的歌单</h2></div>
+      <div id="myPlaylistList" class="my-playlists"></div>
+      <div id="openPlaylistTitle" class="section-heading open-playlist-title" style="display:none">
+        <span id="openPlaylistName"></span><span id="openPlaylistCount" class="open-count"></span>
+      </div>
+      <ol id="playlistList" class="queue-list"></ol>
+      <div class="playlist-actions">
+        <button id="playlistShuffle" class="primary-btn ghost" type="button">随机播放</button>
+        <button id="playlistAddAll" class="primary-btn" type="button">全部点歌</button>
+      </div>
+      <div id="playlistPagination" class="pagination hidden">
+        <button id="playlistPagePrev" type="button">上一页</button>
+        <span id="playlistPageInfo" class="page-info"></span>
+        <button id="playlistPageNext" type="button">下一页</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script>
+  (function () {
+    "use strict";
+    var CLIENT_ID_KEY = "yiqi-tv-client-id";
+    var TOKEN_KEY = "yiqi-tv-user-token";
+    var PAGE_SIZE = 10;
+    var els = {
+      roomName: document.querySelector("#roomName"),
+      playlistInput: document.querySelector("#playlistInput"),
+      playlistImport: document.querySelector("#playlistImport"),
+      playlistStatus: document.querySelector("#playlistStatus"),
+      myPlaylistList: document.querySelector("#myPlaylistList"),
+      openPlaylistTitle: document.querySelector("#openPlaylistTitle"),
+      openPlaylistName: document.querySelector("#openPlaylistName"),
+      openPlaylistCount: document.querySelector("#openPlaylistCount"),
+      playlistList: document.querySelector("#playlistList"),
+      playlistAddAll: document.querySelector("#playlistAddAll"),
+      playlistShuffle: document.querySelector("#playlistShuffle"),
+      playlistPagination: document.querySelector("#playlistPagination"),
+      playlistPagePrev: document.querySelector("#playlistPagePrev"),
+      playlistPageInfo: document.querySelector("#playlistPageInfo"),
+      playlistPageNext: document.querySelector("#playlistPageNext"),
+      toast: document.querySelector("#toast"),
+    };
+
+    var clientId = localStorage.getItem(CLIENT_ID_KEY) || randomId();
+    try { localStorage.setItem(CLIENT_ID_KEY, clientId); } catch (e) {}
+    var userToken = sessionStorage.getItem(TOKEN_KEY) || "";
+    var nickname = "";
+    var joinedAt = 0;
+    var myPlaylists = [];
+    var openPlaylistId = null;
+    var playlistPage = 0;
+    var toastTimer = 0;
+
+    function randomId() {
+      if (globalThis.crypto && crypto.randomUUID) return crypto.randomUUID();
+      return "u-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    }
+
+    function escapeHtml(value) {
+      return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+      });
+    }
+
+    function toast(message) {
+      els.toast.textContent = message;
+      els.toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { els.toast.classList.remove("show"); }, 2600);
+    }
+
+    function api(path, options) {
+      options = options || {};
+      var headers = new Headers(options.headers || {});
+      if (userToken) headers.set("authorization", "Bearer " + userToken);
+      if (options.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+      var controller = new AbortController();
+      var timer = setTimeout(function () { controller.abort(); }, 20000);
+      return fetch(path, Object.assign({}, options, { headers: headers, signal: controller.signal }))
+        .then(function (response) {
+          clearTimeout(timer);
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            if (!response.ok) throw new Error(data.error || ("请求失败 (" + response.status + ")"));
+            return data;
+          });
+        })
+        .catch(function (error) {
+          clearTimeout(timer);
+          if (error && error.name === "AbortError") throw new Error("请求超时，请检查网络");
+          throw error;
+        });
+    }
+
+    function ensureJoined() {
+      if (userToken && joinedAt && Date.now() - joinedAt < 10 * 60 * 1000) return Promise.resolve();
+      return api("/api/join", { method: "POST", body: JSON.stringify({ clientId: clientId, nickname: nickname || undefined }) })
+        .then(function (data) {
+          userToken = data.token || "";
+          nickname = data.nickname || nickname;
+          joinedAt = Date.now();
+          try { sessionStorage.setItem(TOKEN_KEY, userToken); } catch (e) {}
+          api("/api/state").then(function (st) {
+            els.roomName.textContent = (st && st.roomName) || "歌单同步";
+          }).catch(function () { /* 不阻塞页面 */ });
+        });
+    }
+
+    function currentPlaylist() {
+      for (var i = 0; i < myPlaylists.length; i += 1) {
+        if (myPlaylists[i].id === openPlaylistId) return myPlaylists[i];
+      }
+      return null;
+    }
+
+    function loadMyPlaylists() {
+      return ensureJoined()
+        .then(function () { return api("/api/playlists/mine"); })
+        .then(function (data) {
+          myPlaylists = data.playlists || [];
+          renderMyPlaylists();
+          if (openPlaylistId && !myPlaylists.some(function (p) { return p.id === openPlaylistId; })) openPlaylistId = null;
+          if (openPlaylistId) renderPlaylistSongs();
+        })
+        .catch(function (error) { els.playlistStatus.textContent = error.message; });
+    }
+
+    function renderMyPlaylists() {
+      els.myPlaylistList.innerHTML = "";
+      if (!myPlaylists.length) {
+        els.myPlaylistList.innerHTML = '<div class="empty">还没有保存的歌单，先在上方导入一个</div>';
+        els.openPlaylistTitle.style.display = "none";
+        els.playlistList.innerHTML = "";
+        els.playlistPagination.classList.add("hidden");
+        return;
+      }
+      myPlaylists.forEach(function (playlist) {
+        var row = document.createElement("div");
+        row.className = "my-playlist";
+        var count = Array.isArray(playlist.songs) ? playlist.songs.length : 0;
+        row.innerHTML = '<button class="playlist-name" type="button"><strong>' + escapeHtml(playlist.name) +
+          '</strong><small>' + escapeHtml(playlist.platform || "音乐") + " · " + count + " 首</small></button>" +
+          '<button class="mini-btn danger" type="button" data-del="' + playlist.id + '">删除</button>';
+        row.querySelector(".playlist-name").onclick = function () { openPlaylist(playlist.id); };
+        row.querySelector("[data-del]").onclick = function () { deletePlaylist(playlist.id); };
+        els.myPlaylistList.append(row);
+      });
+    }
+
+    function openPlaylist(id) {
+      openPlaylistId = id;
+      playlistPage = 0;
+      renderPlaylistSongs();
+    }
+
+    function renderPlaylistSongs() {
+      var playlist = currentPlaylist();
+      els.playlistList.innerHTML = "";
+      if (!playlist) {
+        els.openPlaylistTitle.style.display = "none";
+        els.playlistPagination.classList.add("hidden");
+        return;
+      }
+      var songs = Array.isArray(playlist.songs) ? playlist.songs : [];
+      els.openPlaylistTitle.style.display = "flex";
+      els.openPlaylistName.textContent = playlist.name;
+      els.openPlaylistCount.textContent = "共 " + songs.length + " 首";
+      var pageCount = Math.max(1, Math.ceil(songs.length / PAGE_SIZE));
+      if (playlistPage >= pageCount) playlistPage = pageCount - 1;
+      if (playlistPage < 0) playlistPage = 0;
+      var slice = songs.slice(playlistPage * PAGE_SIZE, (playlistPage + 1) * PAGE_SIZE);
+      slice.forEach(function (item) {
+        var row = document.createElement("li");
+        row.className = "search-result playlist-song-row";
+        row.innerHTML = '<div class="meta"><strong>' + escapeHtml(item.title) + '</strong><small>' +
+          escapeHtml(item.artist || "未知歌手") + " · " + escapeHtml(item.sourceName || "音乐") + "</small></div>" +
+          '<button class="add-button" type="button">点歌</button>';
+        row.querySelector(".add-button").onclick = function () { enqueue(item, row.querySelector(".add-button")); };
+        els.playlistList.append(row);
+      });
+      els.playlistPageInfo.textContent = "第 " + (playlistPage + 1) + "/" + pageCount + " 页";
+      els.playlistPagePrev.disabled = playlistPage <= 0;
+      els.playlistPageNext.disabled = playlistPage >= pageCount - 1;
+      els.playlistPagination.classList.remove("hidden");
+    }
+
+    function deletePlaylist(id) {
+      ensureJoined()
+        .then(function () { return api("/api/playlists/mine/" + id, { method: "DELETE" }); })
+        .then(function () {
+          if (openPlaylistId === id) openPlaylistId = null;
+          return loadMyPlaylists();
+        })
+        .then(function () { toast("已删除"); })
+        .catch(function (error) { toast(error.message); });
+    }
+
+    function importPlaylist() {
+      var url = els.playlistInput.value.trim();
+      if (!url) { els.playlistStatus.textContent = "请先粘贴歌单分享链接"; return; }
+      els.playlistStatus.textContent = "正在识别歌单…";
+      ensureJoined()
+        .then(function () { return api("/api/playlists/import", { method: "POST", body: JSON.stringify({ url: url }) }); })
+        .then(function (data) {
+          var songs = data.songs || [];
+          if (!songs.length) throw new Error("歌单为空或无法识别");
+          return api("/api/playlists/save", {
+            method: "POST",
+            body: JSON.stringify({ name: String(data.name || data.platform || "我的歌单"), platform: data.platform || "", songs: songs }),
+          }).then(function () { return data; });
+        })
+        .then(function (data) {
+          els.playlistInput.value = "";
+          els.playlistStatus.textContent = "已导入「" + (data.name || "歌单") + "」，共 " + (data.songs || []).length + " 首";
+          toast("歌单已导入");
+          return loadMyPlaylists();
+        })
+        .catch(function (error) { els.playlistStatus.textContent = error.message; });
+    }
+
+    function enqueue(item, button) {
+      ensureJoined()
+        .then(function () {
+          button.disabled = true;
+          button.textContent = "点歌中";
+          return api("/api/queue", { method: "POST", body: JSON.stringify({ item: item }) });
+        })
+        .then(function () {
+          button.classList.add("added");
+          button.textContent = "已点";
+          toast("已加入队列");
+          setTimeout(function () {
+            button.disabled = false;
+            button.classList.remove("added");
+            button.textContent = "点歌";
+          }, 1800);
+        })
+        .catch(function (error) {
+          button.disabled = false;
+          button.textContent = "点歌";
+          toast(error.message);
+        });
+    }
+
+    function shuffleArray(arr) {
+      var a = arr.slice();
+      for (var i = a.length - 1; i > 0; i -= 1) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = a[i]; a[i] = a[j]; a[j] = t;
+      }
+      return a;
+    }
+
+    function ensurePlaylist() {
+      var playlist = currentPlaylist();
+      if (!playlist && myPlaylists.length) playlist = myPlaylists[0];
+      if (!playlist) { toast("请先导入歌单"); return null; }
+      return playlist;
+    }
+
+    function shufflePlaylist() {
+      var playlist = ensurePlaylist();
+      if (!playlist) return;
+      var count = Array.isArray(playlist.songs) ? playlist.songs.length : 0;
+      if (count && !window.confirm("确定要随机播放吗？将把「" + playlist.name + "」的全部 " + count + " 首打乱顺序加入点歌队列。")) return;
+      var songs = Array.isArray(playlist.songs) ? playlist.songs : [];
+      if (!songs.length) { toast("歌单为空"); return; }
+      var button = els.playlistShuffle;
+      button.disabled = true;
+      var original = button.textContent;
+      button.textContent = "随机中…";
+      ensureJoined()
+        .then(function () { return api("/api/queue/bulk", { method: "POST", body: JSON.stringify({ items: shuffleArray(songs) }) }); })
+        .then(function (data) {
+          toast(data.added ? ("已随机加入 " + data.added + " 首") : "没有可加入的歌曲（可能已存在）");
+          button.textContent = original;
+          button.disabled = false;
+        })
+        .catch(function (error) {
+          toast(error.message);
+          button.textContent = original;
+          button.disabled = false;
+        });
+    }
+
+    function addAllSongs() {
+      var playlist = ensurePlaylist();
+      if (!playlist) return;
+      var count = Array.isArray(playlist.songs) ? playlist.songs.length : 0;
+      if (count && !window.confirm("确定要全部点歌吗？将把「" + playlist.name + "」的全部 " + count + " 首加入点歌队列。")) return;
+      var songs = Array.isArray(playlist.songs) ? playlist.songs : [];
+      if (!songs.length) { toast("歌单为空"); return; }
+      var button = els.playlistAddAll;
+      button.disabled = true;
+      var original = button.textContent;
+      button.textContent = "正在加入…";
+      ensureJoined()
+        .then(function () { return api("/api/queue/bulk", { method: "POST", body: JSON.stringify({ items: songs }) }); })
+        .then(function (data) {
+          toast(data.added ? ("已加入 " + data.added + " 首") : "没有可加入的歌曲（可能已存在）");
+          button.textContent = original;
+          button.disabled = false;
+        })
+        .catch(function (error) {
+          toast(error.message);
+          button.textContent = original;
+          button.disabled = false;
+        });
+    }
+
+    els.playlistImport.addEventListener("click", importPlaylist);
+    els.playlistAddAll.addEventListener("click", addAllSongs);
+    els.playlistShuffle.addEventListener("click", shufflePlaylist);
+    els.playlistPagePrev.addEventListener("click", function () { if (playlistPage > 0) { playlistPage -= 1; renderPlaylistSongs(); } });
+    els.playlistPageNext.addEventListener("click", function () {
+      var playlist = currentPlaylist();
+      var songs = playlist && Array.isArray(playlist.songs) ? playlist.songs : [];
+      if ((playlistPage + 1) * PAGE_SIZE < songs.length) { playlistPage += 1; renderPlaylistSongs(); }
+    });
+    els.playlistInput.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") importPlaylist();
+    });
+
+    // 连接失败时也保证页面可操作（显示错误，不阻塞）
+    ensureJoined().then(function () { return loadMyPlaylists(); }).catch(function (error) {
+      els.playlistStatus.textContent = "连接失败：" + error.message;
+      els.roomName.textContent = "连接失败";
+    });
+  })();
+  </script>
+</body>
+</html>

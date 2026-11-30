@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>桌面歌词</title>
+    <link rel="stylesheet" href="desktop-lyrics.css?v=20261121-opt1" />
+  </head>
+  <body>
+    <div class="panel" id="panel">
+      <div class="viewport" id="viewport">
+        <div class="track" id="track"></div>
+        <div class="placeholder" id="placeholder"></div>
+      </div>
+      <div class="resize-grip" id="resizeGrip" title="拖动调整大小"></div>
+    </div>
+
+    <!-- 顺序固定：解析器 → 呈现规划器 → 页面主体。lyrics.js 是手机端 / TV / 影院共用的同一份解析器（yrc 逐字、增强 LRC、译文合并、署名行停留），这里直接复用，不重写一套。 -->
+    <script src="lyrics.js?v=20261121-opt1"></script>
+    <script src="lyrics-presentation.js?v=20261121-opt1"></script>
+    <script src="desktop-lyrics.js?v=20261121-opt1"></script>
+  </body>
+</html>

@@ -1,0 +1,1318 @@
+/* ============================================================
+   一起听 TV 视觉层 v9 —— 按 design-concept 设计稿 1:1 还原
+   设计基准 1920x1080（JS 通过 --tv-scale 等比 fit 到实际屏幕）
+   源：v7-monet-main.html + v7-monet-lyrics.html 的 style
+   ============================================================ */
+
+/* ============================================================
+   一起听 · TV 主页 v7
+   依据：莫奈歌词版 apk / assets/node-project/public/tv-host.css
+   精修：留白放大 / 封面 232 / 液态玻璃 / 去掉在线好友 / 扫码区放大
+   ============================================================ */
+:root{
+  --bg:#08070A;
+  --card-glass-a:rgba(26,23,31,.90);
+  --card-glass-b:rgba(14,12,18,.82);
+  --card-2:#1C1922;
+  --text:#FFFFFF;
+  --text-2:rgba(255,255,255,.64);
+  --text-3:rgba(255,255,255,.42);
+  --line:rgba(255,255,255,.09);
+  --line-2:rgba(255,255,255,.16);
+  --track:rgba(255,255,255,.16);
+  --ink:255,255,255;
+  --accent:#FA2D55;
+  --accent-2:#FF5C7A;
+  --grad:linear-gradient(100deg,#FA2D55,#FF5C7A);
+  --grad-soft:linear-gradient(100deg,rgba(250,45,85,.24),rgba(255,92,122,.14));
+  --danger:#FF453A;
+  --focus:#FA2D55;
+  --radius:24px;
+  --shadow:0 28px 64px -24px rgba(0,0,0,.92), 0 2px 10px rgba(0,0,0,.55);
+  --ease-out:cubic-bezier(0.23,1,0.32,1);
+}
+*{box-sizing:border-box;}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);}
+body{
+  font-family:var(--font-ui,"Yiqi Sans","PingFang SC","Microsoft YaHei",system-ui,sans-serif);
+  color:var(--text);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;}
+button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--focus);}
+
+/* ---------- 遥控器焦点：tvOS 式"浮起来" ----------
+   :focus-visible 要 Chrome 86+，投影仪/老电视的 WebView 不认识，整条规则被丢弃，
+   于是按方向键屏幕上没有任何反馈 —— 用户只能盲按。
+   所以焦点态由 JS 加 .focused 类来驱动。
+
+   只画一圈红环的反馈太廉价：看起来像是被框住了，而不像"这个按钮被选中了"。
+   tvOS 的做法是让元素物理上浮起来 —— 放大一点、影子拉长变深、表面提亮、
+   再加一层很淡的强调色光晕。红环降级成 2px 的定位线，负责"焦点到底在哪"。
+
+   transform:scale 不参与布局，所以放大不会把旁边的按钮挤开。
+
+   注意 transform 这里【不能】加 !important：!important 在层叠里排在 @keyframes 之上，
+   一加就会把下面 .is-press 的按压回弹整个压死（实测按住时缩放恒等于 1.10，完全不压缩）。
+   想压过按钮自带的 hover 缩放，改用下面两条 .focused:hover 提特异性。 */
+button.focused{
+  outline:none;
+  position:relative;
+  z-index:8;
+  transform:scale(1.07);
+  background-color:rgba(var(--ink),.10);
+  /* 一层细环 + 一道长投影 + 一层强调色辉光，顺序就是"由近到远"。
+     深色卡片上那道黑色长投影几乎没有对比（黑打在近黑上），"浮起来"实际读的是这层辉光，
+     所以辉光给得比常规阴影更亮更散。末尾那道 inset 高光是"表面被照亮"的暗示，
+     inset 层不占外阴影尺寸，放最后不影响上面三层。 */
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 30px 56px -22px rgba(0,0,0,.72),
+    0 14px 30px -8px rgba(250,45,85,.78),
+    inset 0 1px 0 rgba(255,255,255,.16) !important;
+  transition:transform .26s cubic-bezier(.2,1.22,.32,1),box-shadow .26s ease,background-color .2s ease;
+}
+/* 鼠标同时悬停在焦点按钮上时，别让 .ctrl:hover 的 1.06、.action-btn:hover 的 translateY(-2px)
+   把焦点缩放盖掉。这两个选择器类数比 hover 多一个，不用 !important 也能赢。 */
+button.focused:hover{transform:scale(1.07);}
+/* 播放键本身是红色实心圆，红环会糊在一起：焦点时用白环 + 更强的白辉光把它"顶起来" */
+button.play.focused{
+  transform:scale(1.10);
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 7px rgba(255,255,255,.16),
+    0 34px 60px -22px rgba(0,0,0,.75),
+    0 16px 34px -10px rgba(255,255,255,.55) !important;
+}
+button.play.focused:hover{transform:scale(1.10);}
+/* 焦点态下压掉播放键原本那圈装饰细环：否则新焦点环和它叠成两层框，
+   看着像"被框住"而不是"浮起来"。靠 ::before 的 opacity 过渡淡出，不要硬消失。 */
+button.play.focused::before{opacity:0;}
+/* 歌词按钮：焦点时图标与文字一起变强调色，等于多一层提示 */
+button.lyric-btn.focused{color:var(--accent);border-color:rgba(250,45,85,.6);}
+/* 浅色主题：用深色投影而不是白光，否则白底上完全看不出"浮起来" */
+body:not(.theme-dark) button.focused{
+  background-color:rgba(255,255,255,.92);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 26px 46px -22px rgba(0,0,0,.45),
+    0 10px 20px -12px rgba(250,45,85,.35) !important;
+}
+body:not(.theme-dark) button.play.focused{
+  transform:scale(1.10);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 7px rgba(250,45,85,.14),
+    0 26px 46px -22px rgba(0,0,0,.45) !important;
+}
+/* 浅色主题下，danger（红底白字）/ prim（渐变底白字）按钮获得焦点时，
+   不能被上面的 button.focused 白底覆盖 —— 否则红按钮变白底、白字看不见，
+   "退出房间"按钮就是一块白板。保持它们自己的底色，只用描边 + 辉光表示焦点。 */
+body:not(.theme-dark) .mo-btn.danger.focused,
+body:not(.theme-dark) .mo-btn.prim.focused{
+  background-color:transparent;
+  color:#fff;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 7px rgba(250,45,85,.16),
+    0 18px 36px -14px rgba(250,45,85,.55) !important;
+}
+body:not(.theme-dark) .mo-btn.danger.focused{background:var(--danger);}
+body:not(.theme-dark) .mo-btn.prim.focused{background:var(--grad);}
+
+/* 非 16:9 屏幕（21:9 超宽 / 4:3）等比缩放后必然留边。
+   .tv-shell 既是 fixed 全屏容器，也是 1920x1080 设计基准的缩放画布
+   （旧结构是 .stage 铺背景 + .canvas 缩放，HTML 重构后合并为一层）。
+   背景跟着缩放，留边区由 body 的 --bg 底色承接，视觉上是光的延续而非死黑。 */
+.tv-shell{
+  position:fixed;top:50%;left:50%;
+  width:1920px;height:1080px;overflow:hidden;
+  transform-origin:center center;
+  transform: translate(-50%,-50%) scale(var(--tv-scale, 1));
+  display:grid;grid-template-rows:auto 1fr auto;gap:20px;
+  padding:38px 52px 40px;
+  background:
+    radial-gradient(1200px 900px at 10% 2%,rgba(250,45,85,.10),transparent 66%),
+    radial-gradient(1000px 820px at 94% 98%,rgba(255,92,122,.07),transparent 66%),
+    var(--bg);
+}
+
+/* ---------- 环境光：给玻璃提供折射色 ---------- */
+.ambient{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;}
+.ambient::before,.ambient::after{content:"";position:absolute;top:-12%;right:-12%;bottom:-12%;left:-12%;}
+.ambient::before{
+  background:
+    radial-gradient(760px 640px at 4% -10%,rgba(250,45,85,.30),transparent 62%),
+    radial-gradient(700px 560px at 100% 112%,rgba(255,92,122,.20),transparent 64%),
+    radial-gradient(540px 440px at 54% -12%,rgba(150,45,75,.22),transparent 66%);
+}
+.ambient::after{
+  background:
+    radial-gradient(520px 400px at 30% 106%,rgba(250,45,85,.16),transparent 66%),
+    radial-gradient(440px 340px at 88% 16%,rgba(255,92,122,.12),transparent 66%),
+    radial-gradient(380px 320px at 20% 60%,rgba(255,120,140,.07),transparent 68%);
+}
+
+/* ---------- 液态玻璃 ---------- */
+.glass{
+  position:relative;
+  background:linear-gradient(180deg,var(--card-glass-a),var(--card-glass-b));
+  -webkit-backdrop-filter:blur(18px) saturate(170%);
+  backdrop-filter:blur(18px) saturate(170%);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.10),
+    inset 0 -1px 0 rgba(255,255,255,.03),
+    inset 0 0 0 1px rgba(255,255,255,.06),
+    var(--shadow);
+}
+.glass::after{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;border-radius:inherit;pointer-events:none;z-index:0;
+  background:linear-gradient(120deg,
+    rgba(255,255,255,.10) 0%,
+    rgba(255,255,255,0) 26%,
+    rgba(255,255,255,0) 68%,
+    rgba(255,255,255,.05) 100%);
+  mix-blend-mode:screen;opacity:.9;
+}
+
+/* ---------- 顶栏 ---------- */
+/* ---------- 顶栏 ---------- */
+/* 品牌不抢色：玻璃砖 + 唯一的红色音符；右侧把三块信息收进一条状态栏，减少等权胶囊的噪音 */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:28px;position:relative;z-index:3;}
+.brand{display:flex;align-items:center;min-width:0;}
+.brand-mark{
+  width:52px;height:52px;margin-right:14px;border-radius:16px;
+  background:rgba(255,255,255,.055);
+  border:1px solid rgba(255,255,255,.10);
+  color:var(--accent);
+  display:grid;place-items:center;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 12px 26px -20px rgba(0,0,0,1);
+}
+.brand-mark svg{width:26px;height:26px;display:block;}
+.brand-copy{display:flex;flex-direction:column;line-height:1;min-width:0;}
+.brand-copy strong{font-size:21px;font-weight:600;letter-spacing:0;color:var(--text);}
+.brand-copy small{color:var(--text-3);font-size:9.5px;letter-spacing:.17em;font-weight:500;margin-top:6px;white-space:nowrap;}
+.top-right{display:flex;align-items:center;gap:10px;flex:0 0 auto;}
+.status-bar{
+  display:flex;align-items:center;height:44px;padding:0 6px;border-radius:999px;
+  background:rgba(255,255,255,.055);
+  border:1px solid var(--line);
+  -webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+  box-shadow:0 12px 28px -20px rgba(0,0,0,1),inset 0 1px 0 rgba(255,255,255,.08);
+}
+.status-bar .seg{
+  display:inline-flex;align-items:center;height:26px;padding:0 14px;
+  font-size:13px;color:var(--text-3);white-space:nowrap;letter-spacing:0;
+}
+.status-bar .seg+.seg{border-left:1px solid var(--line);}
+.status-bar .seg b{font-weight:600;color:var(--text);margin-right:4px;font-variant-numeric:tabular-nums;}
+.status-bar .seg.room{color:var(--text-2);min-width:0;max-width:320px;}
+.status-bar .seg.room span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.status-bar .seg.queue b{color:var(--text-2);transition:color .2s ease;}
+.status-bar .seg.queue.has b{color:var(--accent);}
+.status-bar .dot{
+  width:7px;height:7px;border-radius:50%;background:#21c97c;margin-right:8px;
+  box-shadow:0 0 0 3px rgba(33,201,124,.16);
+}
+.theme-btn{
+  position:relative;
+  height:44px;width:44px;border-radius:999px;display:grid;place-items:center;
+  background:rgba(255,255,255,.045);color:var(--text-2);
+  border:1px solid var(--line);
+  -webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+  box-shadow:0 12px 28px -20px rgba(0,0,0,1),inset 0 1px 0 rgba(255,255,255,.07);
+  transition:color .2s,transform .2s var(--ease-out),background .2s;
+}
+/* 跟 .ctrl 同一个坑：grid 的 place-items 对 inline 的 svg 有基线对齐，
+   老 WebView 里图标会整体往上飘，看起来"不在圈里"。改成绝对定位 + translate 居中。 */
+.theme-btn svg{
+  position:absolute;top:50%;left:50%;width:20px;height:20px;
+  margin:0;transform:translate(-50%,-50%);
+}
+.theme-btn .i-sun{display:none;}
+body.theme-dark .theme-btn .i-sun{display:block;}
+body.theme-dark .theme-btn .i-moon{display:none;}
+.theme-btn:hover{color:var(--accent);transform:translateY(-1px);}
+
+/* ---------- 主区 ---------- */
+.main-grid{display:grid;grid-template-columns:minmax(0,1fr) 324px;gap:24px;min-height:0;position:relative;z-index:2;}
+
+/* 正在播放 */
+.now-card{display:flex;flex-direction:column;padding:32px 38px 28px;overflow:hidden;min-height:0;}
+.bed{
+  position:absolute;top:-25%;right:-25%;bottom:-25%;left:-25%;pointer-events:none;z-index:0;
+  background:
+    radial-gradient(44% 50% at 16% 22%,#FA2D55,transparent 62%),
+    radial-gradient(40% 46% at 62% 86%,#FF5C7A,transparent 66%),
+    radial-gradient(34% 40% at 88% 16%,#7A2A44,transparent 68%);
+  filter:blur(28px) saturate(150%);
+  opacity:.20;
+}
+.now-inner{position:relative;z-index:1;display:flex;flex-direction:column;height:100%;min-height:0;}
+
+/* 顶部：封面 + 标题 + 音源/音质 */
+.now-top{display:flex;align-items:flex-start;flex:0 0 auto;}
+
+.cover{
+  flex:0 0 auto;width:232px;height:232px;border-radius:20px;overflow:hidden;position:relative;
+  box-shadow:0 30px 64px -22px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.12);
+}
+.cover::before{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:
+    radial-gradient(72% 58% at 30% 26%,rgba(255,158,180,.86),transparent 62%),
+    radial-gradient(86% 86% at 76% 90%,#B01337,transparent 66%),
+    radial-gradient(70% 60% at 88% 8%,rgba(250,45,85,.92),transparent 64%),
+    linear-gradient(158deg,#4A0E1E 0%,#2A0711 48%,#10030A 100%);
+}
+.cover::after{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:
+    radial-gradient(46% 46% at 50% 50%,transparent 58%,rgba(6,10,20,.42) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.22'/%3E%3C/svg%3E");
+  mix-blend-mode:overlay;
+}
+.cover img{position:relative;z-index:3;width:100%;height:100%;object-fit:cover;display:block;}
+.cover.has-art::after{opacity:.35;}
+.cover .arc{
+  position:absolute;left:50%;top:52%;width:150px;height:150px;margin:-75px 0 0 -75px;
+  border-radius:50%;border:1.5px solid rgba(255,255,255,.50);
+  box-shadow:0 0 42px rgba(255,150,175,.40) inset;
+}
+.cover .arc2{
+  position:absolute;left:50%;top:52%;width:96px;height:96px;margin:-48px 0 0 -48px;
+  border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.94),rgba(255,140,168,.34) 60%,transparent 72%);
+  filter:blur(1px);
+}
+
+.now-copy{flex:1;min-width:0;margin-left:32px;padding-top:6px;}
+.tag{
+  display:inline-flex;align-items:center;height:26px;padding:0 11px;border-radius:999px;
+  background:rgba(250,45,85,.18);color:var(--accent);font-size:11.5px;font-weight:700;letter-spacing:.02em;
+}
+.now-copy h1{
+  margin:16px 0 0;font-size:54px;line-height:1.08;font-weight:700;letter-spacing:-.025em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.byline{margin:14px 0 0;font-size:19px;color:var(--text-2);font-weight:400;letter-spacing:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.byline em{font-style:normal;color:var(--text-3);margin:0 9px;}
+
+/* 右侧信息栏（填补横向空白，取代原版在线好友）：音源 / 音质 */
+.now-side{flex:0 0 auto;display:flex;align-items:flex-start;margin-left:auto;padding-top:10px;}
+.side-item{display:flex;flex-direction:column;padding:0 22px;border-left:1px solid var(--line-2);}
+.side-item:first-child{border-left:0;}
+.side-item span{font-size:11.5px;color:var(--text-3);letter-spacing:.04em;margin-bottom:7px;}
+.side-item strong{font-size:15px;font-weight:600;color:var(--text);white-space:nowrap;}
+.side-item strong i{font-style:normal;color:var(--accent);}
+
+/* ---------- 歌词预览：横向铺满，与歌词模式同构 ---------- */
+.lyric-peek{
+  flex:1;min-height:0;display:flex;flex-direction:column;
+  justify-content:center;align-items:center;text-align:center;padding:6px 40px 0;
+}
+.lyric-peek p{margin:0;letter-spacing:0;transition:color .3s,opacity .3s;max-width:100%;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  /* 不允许被 flex 压扁：一旦压缩，overflow:hidden 会把行从腰部切断 */
+  flex:0 0 auto;}
+.lyric-peek p.side{font-size:26px;font-weight:400;color:var(--text-3);opacity:.68;}
+.lyric-peek p.cur{font-size:46px;font-weight:700;letter-spacing:-.015em;margin:14px 0 12px;line-height:1.22;}
+.peek-lyr{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;max-width:100%;}
+.peek-lyr>span{grid-area:1/1;white-space:nowrap;max-width:100%;}
+/* 主页不做逐字：整行静态显示，省掉一整套逐帧计算（主页本来就卡） */
+.peek-line{color:rgba(var(--ink),.72);}
+.peek-line>span{display:block;}
+/* 译文必须是独立一行：不单独定样式的话它会继承 46px，两行超出容器就被切一半 */
+.peek-line .lyric-trans{
+  font-size:22px;font-weight:500;line-height:1.5;letter-spacing:0;
+  color:rgba(var(--ink),.54);margin-top:7px;
+  overflow:hidden;text-overflow:ellipsis;
+}
+
+/* ---------- 进度 ---------- */
+.timeline{margin-top:18px;flex:0 0 auto;}
+.time-row{display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;}
+.time-row span{font-size:13px;color:var(--text-3);font-variant-numeric:tabular-nums;letter-spacing:.03em;}
+.time-row .mid{font-size:12.5px;color:var(--text-3);opacity:.9;letter-spacing:.02em;}
+/* 分段竖条波形进度条（参考 vynody） */
+.wbar{position:relative;height:84px;display:flex;align-items:center;cursor:pointer;}
+.wbars{display:flex;align-items:center;gap:3px;width:100%;height:100%;}
+.wbars i{
+  flex:1 1 0;min-width:0;border-radius:999px;
+  background:rgba(var(--ink),.24);
+  transition:background .18s ease,transform .18s var(--ease-out);
+}
+/* vynody：已播 = 主色不透明，未播 = 24%；播放头靠硬切分，头部发光是我们保留的设计稿特征 */
+.wbars i.on{background:rgba(var(--ink),1);}
+.wbars i.head{background:rgba(var(--ink),1);box-shadow:0 0 12px rgba(var(--ink),.55);}
+.wbar:hover .wbars i{transform:scaleY(1.06);}
+
+/* ---------- 进度条风格：普通（plain，一根细线） ----------
+   心电图皮肤整套已删。现在只有两种：wave（竖条）和 plain（细线）。
+   plain 用 .wbar 自身画一根细线：背景是未播的暗线，::before 是已播的实色段，
+   宽度由 JS 设的 --yiqi-progress 变量驱动。竖条和圆点保留，圆点做播放头。 */
+body.progress-plain .wbar .wbars{display:none;}
+body.progress-plain .wbar{height:24px;}
+body.progress-plain .wbar::before{
+  content:"";position:absolute;left:0;top:50%;height:5px;margin-top:-2.5px;border-radius:999px;
+  width:var(--yiqi-progress,0%);background:var(--accent);
+  box-shadow:0 0 10px rgba(250,45,85,.35);z-index:1;
+}
+body.progress-plain .wbar::after{
+  content:"";position:absolute;left:0;top:50%;height:5px;margin-top:-2.5px;border-radius:999px;
+  width:100%;background:rgba(var(--ink),.16);
+}
+.hidden-by-design{display:none!important;}
+.wbar .wdot{
+  position:absolute;top:50%;left:0;width:13px;height:13px;margin:0;border-radius:50%;
+  /* 圆心用 translate(-50%,-50%) 精确定位，去掉 margin 负值那套（老 WebView 里算不准会偏）。
+     外层 3px 光圈用明确颜色：暗色主题是暗环压住亮底，浅色主题见下方覆盖。
+     之前 var(--ring) 在默认暗色主题下未定义，导致整条 box-shadow 失效、圆点只剩一个裸点，
+     看起来像「藏起来了」。这里给 var() 加回退值，彻底避免变量缺失。 */
+  background:var(--accent,#FA2D55);
+  box-shadow:0 2px 10px rgba(0,0,0,.38),0 0 0 3px var(--ring,rgba(8,7,10,.55));
+  pointer-events:none;transform:translate(-50%,-50%);z-index:5;
+  transition:left .2s linear;
+}
+
+/* ---------- 控制 ---------- */
+/* 歌词模式按钮已经挪到底部 action-row（音量/音源那一排），这里只留播放控制三件套，
+   所以不需要再为它做相对定位。 */
+/* 三个按钮的垂直总高被 .now-card 卡死（84px 主键 + 外圈 11px 细环几乎贴到卡片下沿），
+   所以主键尺寸不动，只把两侧的 .ctrl 从 56 加到 64 —— 56/84 = 0.67 偏小，
+   64/84 = 0.76 才是正常的「次要按钮」比例，视觉上不再像两个飘着的小图标。
+   间距 30 → 42 同理：按钮变大后原来的 30 会让三个键挤成一坨。 */
+.controls{display:flex;align-items:center;justify-content:center;gap:42px;margin-top:16px;flex:0 0 auto;}
+.ctrl{
+  position:relative;
+  width:64px;height:64px;border-radius:50%;display:grid;place-items:center;
+  color:var(--text-2);
+  /* 投影仪上纯线条图标没有「可点」的暗示，加一层很淡的圆形底托住它；
+     但不能抢主键风头 —— 只有 5% 的白，边框 9%，在亮背景的浅色主题下同样不糊。
+     （--ink 在浅色主题会翻转成深色，所以这里用 var 而不是写死 255,255,255） */
+  background:rgba(var(--ink),.055);
+  border:1px solid rgba(var(--ink),.09);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+  transition:color .2s,background .2s,border-color .2s,transform .22s var(--ease-out);
+}
+/* 两个侧键的 svg 原本是 25/26px 两种尺寸，统一到 27 才不会一个显大一个显小。
+   用绝对定位 + transform 居中，而不是依赖 grid 的 place-items ——
+   grid 对 inline 的 svg 有基线对齐，部分老 WebView 里图标会整体往上飘一点，
+   视觉上就是「图标不在圈的正中间」。绝对定位 + translate 才是像素级居中。 */
+.ctrl svg{
+  position:absolute;top:50%;left:50%;width:27px;height:27px;
+  margin:0;transform:translate(-50%,-50%);
+}
+.ctrl:hover{color:var(--text);background:rgba(var(--ink),.10);border-color:rgba(var(--ink),.17);transform:scale(1.06);}
+.ctrl:active{transform:scale(.92);}
+
+/* 主播放键：渐变实心 + 外面一圈留白的细环 */
+.play{
+  position:relative;width:84px;height:84px;border-radius:50%;display:grid;place-items:center;color:#fff;
+  background:var(--grad);
+  box-shadow:0 18px 40px -12px rgba(250,45,85,.62),inset 0 1px 0 rgba(255,255,255,.22);
+  transition:transform .24s var(--ease-out),box-shadow .24s;
+}
+/* 播放/暂停图标切换。
+   JS 早就在切 .is-playing 了，但样式表里从来没有对应规则 ——
+   结果按钮永远显示那两根「暂停」竖线，暂停了也不变成三角。
+   两个图标同时在场、靠透明度和缩放交叉：display:none 没法过渡，
+   硬切会让「播放↔暂停」看起来像换了一张图，这也是它「像个图片」的原因之一。
+   图标也从描边改成实心块，投影仪对比度低，细描边会糊成一根线。 */
+.play .i-pause,
+.play .i-play{
+  position:absolute;top:50%;left:50%;width:34px;height:34px;
+  margin:0;opacity:0;pointer-events:none;
+  transform:translate(-50%,-50%) scale(.55);
+  transition:opacity .16s ease,transform .26s var(--ease-out);
+}
+/* 三角的视觉重心偏左，补 1.5px 才是光学居中（不补的话按下播放会明显感觉图标往右跑） */
+.play .i-play{opacity:1;transform:translate(calc(-50% + 1.5px),-50%) scale(1);}
+.play.is-playing .i-play{opacity:0;transform:translate(calc(-50% + 1.5px),-50%) scale(.55);}
+.play.is-playing .i-pause{opacity:1;transform:translate(-50%,-50%) scale(1);}
+.play::before{
+  content:"";position:absolute;width:calc(100% + 22px);height:calc(100% + 22px);
+  top:50%;left:50%;border-radius:50%;
+  border:2px solid rgba(255,255,255,.32);
+  /* 用 width/height + translate 居中，而不是 inset/top+right+bottom+left 撑开：
+     Chrome 66 不支持 inset 简写，且老 WebView 里四边 + border 的圆环圆心会偏。
+     transform-origin 显式 center，保证呼吸 scale 围绕圆心，不会左右不对称。 */
+  transform:translate(-50%,-50%);
+  transform-origin:center;
+  /* opacity 是给 .focused::before 淡出用的（焦点态压掉这圈装饰环，避免两层框） */
+  transition:border-color .24s,opacity .24s;
+}
+.play:hover{transform:scale(1.04);box-shadow:0 22px 48px -12px rgba(250,45,85,.72),inset 0 1px 0 rgba(255,255,255,.22);}
+.play:hover::before{border-color:rgba(255,255,255,.5);}
+.play:active{transform:scale(.97);}
+
+/* 按下反馈。遥控器按「确定」确实会触发 click，但投影仪距离远，
+   :active 那点 0.97 的缩放肉眼根本看不出来，等于没有反馈。
+   所以给一次明显的回弹 + 一圈扩散光环，让人确定「按下去了」。
+   JS 在 click 时加 .is-press，520ms 后移除（动画自己 460ms 就播完了）。 */
+.play.is-press{animation:playPress .46s var(--ease-out);}
+@keyframes playPress{
+  0%{transform:scale(1);}
+  26%{transform:scale(.90);}
+  62%{transform:scale(1.05);}
+  100%{transform:scale(1);}
+}
+/* 光环用 ::after 而不是 ::before：::before 那圈细环要留给下面的呼吸动画，
+   两者同用一个伪元素会互相覆盖 animation。 */
+.play.is-press::after{
+  content:"";position:absolute;width:calc(100% + 22px);height:calc(100% + 22px);
+  top:50%;left:50%;border-radius:50%;
+  border:2px solid rgba(255,255,255,.72);pointer-events:none;
+  transform:translate(-50%,-50%);transform-origin:center;
+  animation:playRing .52s ease-out;
+}
+@keyframes playRing{
+  0%{opacity:.9;transform:translate(-50%,-50%) scale(.94);}
+  100%{opacity:0;transform:translate(-50%,-50%) scale(1.34);}
+}
+.ctrl.is-press{animation:ctrlPress .34s var(--ease-out);}
+@keyframes ctrlPress{
+  0%{transform:scale(1);}
+  30%{transform:scale(.86);}
+  100%{transform:scale(1);}
+}
+/* 焦点态下按确定：末帧必须停回焦点缩放（1.10 / 1.07）。
+   普通那两套末帧是 scale(1)，动画一结束就从 1.0 跳回 1.10（84px 的键相当于 8px 位移），
+   看起来像闪一下 —— 所以焦点态单独一套，首末帧都用焦点缩放，压缩比例和原来的 .90/.86 对齐。 */
+.play.focused.is-press{animation:playPressFocused .46s var(--ease-out);}
+@keyframes playPressFocused{
+  0%{transform:scale(1.10);}
+  26%{transform:scale(.99);}
+  62%{transform:scale(1.16);}
+  100%{transform:scale(1.10);}
+}
+.ctrl.focused.is-press{animation:ctrlPressFocused .34s var(--ease-out);}
+@keyframes ctrlPressFocused{
+  0%{transform:scale(1.07);}
+  30%{transform:scale(.92);}
+  100%{transform:scale(1.07);}
+}
+/* 播放中让外环缓慢呼吸：投影仪没有鼠标悬停，不自己加一点动，
+   按钮看起来就是一张贴图。用 ::before 的 transform 而不是 box-shadow，
+   走合成层，2GB 内存的机器上也几乎不花性能。 */
+.play.is-playing::before{animation:ringBreath 2.9s ease-in-out infinite;}
+@keyframes ringBreath{
+  0%,100%{transform:translate(-50%,-50%) scale(1);border-color:rgba(255,255,255,.30);}
+  50%{transform:translate(-50%,-50%) scale(1.06);border-color:rgba(255,255,255,.62);}
+}
+/* 浅色主题的呼吸圈 / 按下光环必须换成深色描边：
+   浅色卡片是白底，白色光环在白底上等于没画（浅色主题的 .play::before 本来就被反色成黑的了，
+   动画里的 border-color 会把它覆盖回白色）。所以只换 animation-name，时长和缓动共用上面那套。 */
+@keyframes ringBreathLight{
+  0%,100%{transform:translate(-50%,-50%) scale(1);border-color:rgba(0,0,0,.14);}
+  50%{transform:translate(-50%,-50%) scale(1.06);border-color:rgba(0,0,0,.32);}
+}
+@keyframes playRingLight{
+  0%{opacity:.85;transform:translate(-50%,-50%) scale(.94);}
+  100%{opacity:0;transform:translate(-50%,-50%) scale(1.34);}
+}
+.sep{width:1px;height:42px;background:rgba(255,255,255,.11);margin:0 10px;}
+.lyric-btn{
+  display:inline-flex;align-items:center;gap:10px;height:54px;padding:0 26px;border-radius:999px;
+  background:rgba(255,255,255,.085);border:1px solid rgba(255,255,255,.15);color:var(--text);
+  font-size:15px;font-weight:600;letter-spacing:.01em;
+  -webkit-backdrop-filter:blur(22px) saturate(175%);backdrop-filter:blur(22px) saturate(175%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 10px 24px -14px rgba(0,0,0,.6);
+  transition:color .2s,border-color .2s,background .2s,transform .24s var(--ease-out);
+}
+.lyric-btn:hover{color:var(--accent);border-color:rgba(250,45,85,.45);transform:translateY(-1px);}
+
+/* ---------- 队列 ---------- */
+.queue-card{display:flex;flex-direction:column;padding:26px 22px 22px;min-height:0;overflow:hidden;}
+.q-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:16px;flex:0 0 auto;position:relative;z-index:1;}
+#queueCount{margin-left:10px;font-size:13px;color:var(--text-3);}
+.q-head h2{margin:0;font-size:18px;font-weight:600;letter-spacing:0;}
+.q-count{font-size:13px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;}
+.q-list{
+  list-style:none;margin:0;padding:0;flex:1;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column;gap:6px;position:relative;z-index:1;
+  -webkit-mask-image:linear-gradient(180deg,#000 90%,rgba(0,0,0,.1) 100%);
+  mask-image:linear-gradient(180deg,#000 90%,rgba(0,0,0,.1) 100%);
+}
+.q-row{
+  display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:10px;
+  padding:10px 12px;border-radius:14px;background:var(--card-2);border:1px solid transparent;
+  transition:background .2s,border-color .2s,transform .2s var(--ease-out);
+}
+.q-row:hover{transform:translateX(2px);border-color:var(--line-2);}
+.q-num{font-size:12.5px;font-weight:700;color:var(--text-3);text-align:center;font-variant-numeric:tabular-nums;}
+.q-meta{min-width:0;}
+.q-meta strong{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:0;}
+.q-meta small{display:block;font-size:12px;color:var(--text-3);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.q-status{font-size:11.5px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums;}
+.q-row.current{background:var(--grad-soft);border-color:rgba(250,45,85,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.08);}
+.q-row.current .q-num{color:var(--accent);}
+.eq{display:flex;align-items:flex-end;gap:2px;height:14px;}
+.eq i{display:block;width:2.5px;border-radius:2px;background:var(--accent);animation:eq 1.05s ease-in-out infinite;}
+.eq i:nth-child(1){height:6px;animation-delay:0s;}
+.eq i:nth-child(2){height:13px;animation-delay:.16s;}
+.eq i:nth-child(3){height:9px;animation-delay:.32s;}
+@keyframes eq{0%,100%{transform:scaleY(.42);}50%{transform:scaleY(1);}}
+.more-btn{
+  flex:0 0 auto;margin-top:14px;height:46px;border-radius:15px;
+  background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--text-2);
+  font-size:14px;font-weight:600;position:relative;z-index:1;
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+  transition:color .2s,border-color .2s;
+}
+.more-btn:hover{color:var(--accent);border-color:rgba(250,45,85,.4);}
+
+/* ---------- 底部 ---------- */
+.bottom-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:stretch;position:relative;z-index:2;}
+.qr-card{display:flex;align-items:center;padding:20px 26px;}
+.qr-box{
+  flex:0 0 auto;width:176px;height:176px;padding:11px;border-radius:16px;background:#fff;
+  box-shadow:0 14px 34px -14px rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.10);
+  display:grid;place-items:center;position:relative;z-index:1;
+}
+.qr-box svg{width:100%;height:100%;display:block;}
+.qr-copy{display:flex;flex-direction:column;margin-left:26px;min-width:0;position:relative;z-index:1;}
+.qr-copy strong{font-size:25px;font-weight:700;letter-spacing:-.01em;margin-bottom:12px;}
+.qr-copy .sub{font-size:15.5px;color:var(--text-2);margin-bottom:14px;white-space:nowrap;}
+.qr-copy .sub b{color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums;}
+.qr-stats{display:flex;align-items:center;margin-left:auto;padding-left:34px;position:relative;z-index:1;}
+.stat{display:flex;flex-direction:column;padding:0 30px;border-left:1px solid var(--line-2);}
+.stat span{font-size:11.5px;color:var(--text-3);letter-spacing:.05em;margin-bottom:8px;}
+.stat strong{font-size:26px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.stat strong small{font-size:13px;font-weight:500;color:var(--text-3);margin-left:4px;letter-spacing:0;}
+
+.action-row{display:flex;align-items:center;}
+.action-btn{
+  display:inline-flex;align-items:center;gap:10px;height:60px;padding:0 26px;border-radius:18px;
+  background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--text);
+  font-size:15.5px;font-weight:600;letter-spacing:0;white-space:nowrap;
+  -webkit-backdrop-filter:blur(24px) saturate(175%);backdrop-filter:blur(24px) saturate(175%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 12px 26px -16px rgba(0,0,0,.7);
+  transition:transform .24s var(--ease-out),border-color .2s,color .2s,background .2s;
+}
+.action-btn+.action-btn{margin-left:12px;}
+.action-btn:hover{transform:translateY(-2px);border-color:var(--line-2);}
+.action-btn.danger{color:var(--danger);border-color:rgba(255,69,58,.35);}
+.action-btn.danger:hover{background:rgba(255,69,58,.12);}
+
+/* 音量：数字来自 state.volume（手机端控制），点击只做本机静音 */
+.vol-mini{gap:8px;padding:0 20px;}
+.vol-mini .vol-num{
+  font-variant-numeric:tabular-nums;color:var(--text-2);font-size:14.5px;font-weight:600;
+  min-width:1.9em;text-align:center;letter-spacing:0;
+}
+.vol-mini .i-vol-off{display:none;}
+.vol-mini.is-muted{color:var(--text-3);}
+.vol-mini.is-muted .i-vol-on{display:none;}
+.vol-mini.is-muted .i-vol-off{display:block;}
+.vol-mini.is-muted .vol-num{color:var(--text-3);}
+
+
+/* 循环按钮上的「1」角标 */
+.repeat{position:relative;}
+.repeat .badge1{
+  display:none;position:absolute;right:10px;top:9px;font-style:normal;font-size:11px;font-weight:800;
+  line-height:1;color:var(--accent);
+}
+.repeat.one{color:var(--accent);}
+.repeat.one .badge1{display:block;}
+.repeat.off{color:var(--text-3);}
+
+/* 队列刷新 */
+.q-refresh{
+  width:26px;height:26px;border-radius:8px;display:grid;place-items:center;color:var(--text-3);
+  margin-left:auto;margin-right:11px;transition:color .2s,background .2s,transform .4s var(--ease-out);
+}
+.q-refresh:hover{color:var(--text);background:rgba(255,255,255,.06);transform:rotate(90deg);}
+
+
+/* ---------- 浮层 ---------- */
+.mo{
+  position:absolute;top:0;right:0;bottom:0;left:0;z-index:20;display:grid;place-items:center;
+  background:rgba(4,3,6,.68);
+  -webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%);
+  opacity:0;visibility:hidden;transition:opacity .26s ease,visibility 0s linear .26s;
+}
+/* 只开主遮罩 #mo：队列浮层 #queueOverlay 也是 .mo，
+   用 .mo 通配会让它一起变可见、把弹窗再压暗一层并吞掉点击 */
+body.show-source #mo,body.show-exit #mo{opacity:1;visibility:visible;transition:opacity .26s ease;}
+.mo-card{
+  display:none;width:680px;max-width:calc(100% - 120px);
+  border-radius:28px;padding:34px 34px 30px;
+  background:linear-gradient(180deg,rgba(34,30,40,.97),rgba(18,16,22,.98));
+  border:1px solid rgba(255,255,255,.11);
+  box-shadow:0 46px 100px -30px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.12);
+  transform:translateY(14px) scale(.98);transition:transform .3s var(--ease-out);
+}
+body.show-source #moSource{display:block;}
+body.show-exit #moExit{display:block;}
+body.show-source .mo-card,body.show-exit .mo-card{transform:none;}
+.mo-card h3{margin:0;font-size:26px;font-weight:700;letter-spacing:-.02em;}
+.mo-card .mo-sub{margin:9px 0 0;font-size:14px;color:var(--text-3);line-height:1.55;}
+
+.src-opt{
+  display:flex;align-items:center;gap:14px;margin-top:12px;padding:15px 18px;border-radius:16px;
+  background:rgba(255,255,255,.045);border:1px solid var(--line);transition:border-color .2s,background .2s;
+}
+.src-opt:hover{border-color:var(--line-2);}
+.src-opt.on{border-color:rgba(250,45,85,.48);background:rgba(250,45,85,.10);}
+.src-ic{
+  width:42px;height:42px;border-radius:13px;display:grid;place-items:center;flex:0 0 auto;
+  font-size:12px;font-weight:800;color:#fff;letter-spacing:-.02em;
+}
+.src-opt .t{flex:1;min-width:0;}
+.src-opt .t b{display:block;font-size:16px;font-weight:600;}
+.src-opt .t small{display:block;font-size:12.5px;color:var(--text-3);margin-top:4px;}
+.src-opt .st{font-size:12.5px;color:var(--text-3);flex:0 0 auto;}
+.src-opt.on .st{color:var(--accent);font-weight:700;}
+
+.mo-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:22px;
+  padding-top:20px;border-top:1px solid var(--line);}
+.mo-foot .k{font-size:13.5px;color:var(--text-2);}
+.mo-foot .k small{display:block;font-size:11.5px;color:var(--text-3);margin-top:4px;font-weight:400;}
+.mo-card.narrow{width:520px;}
+
+/* 浮层里的开关 */
+.switch{position:relative;width:46px;height:26px;border-radius:999px;background:rgba(255,255,255,.18);
+  flex:0 0 auto;transition:background .2s;}
+.switch.on{background:var(--accent);}
+.switch::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;
+  background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.45);transition:transform .22s var(--ease-out);}
+.switch.on::after{transform:translateX(20px);}
+
+.mo-btns{display:flex;gap:12px;justify-content:flex-end;margin-top:26px;}
+.mo-btn{
+  height:52px;padding:0 26px;border-radius:15px;display:inline-flex;align-items:center;gap:9px;
+  white-space:nowrap;
+  font-size:15px;font-weight:600;background:rgba(255,255,255,.07);border:1px solid var(--line);color:var(--text);
+  transition:transform .22s var(--ease-out),border-color .2s,background .2s;
+}
+.mo-btn:hover{transform:translateY(-1px);border-color:var(--line-2);}
+.mo-btn.prim{background:var(--grad);border-color:transparent;color:#fff;
+  box-shadow:0 16px 34px -12px rgba(250,45,85,.7);}
+.mo-btn.danger{color:#fff;background:var(--danger);border-color:transparent;
+  box-shadow:0 16px 34px -12px rgba(255,69,58,.6);}
+.mo-x{position:absolute;right:26px;top:24px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  color:var(--text-3);background:rgba(255,255,255,.06);}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important;}
+}
+
+/* ---- 项目级：1920x1080 设计基准，由 JS 写入 --tv-scale ---- */
+.tv-shell{ transform: translate(-50%,-50%) scale(var(--tv-scale, 1)); }
+.lm-canvas{ transform: translate(-50%,-50%) scale(var(--tv-scale, 1)); }
+
+/* 投影仪/电视的 WebView 常见情况是「视口 960x540 + 设备像素比 2」，
+   真实面板其实是 1920x1080。这时用 transform:scale(0.5) 缩 1920 的设计稿，
+   合成器会把栅格化倍率算成 0.5 x 2 = 1.0，等于自己把 1080p 降成 540p 再放大，
+   结果是整屏发虚、字边缘发毛 —— 用户说的"分辨率不对、看着不舒服"就是这个。
+   zoom 不同：它会重新排版，栅格化倍率仍是 2，字是实的。只在支持 zoom 的
+   内核上启用，不支持的老内核自动留在 transform 方案，行为不变。 */
+@supports (zoom: 0.5) {
+  .tv-shell{ transform: translate(-50%,-50%); zoom: var(--tv-scale, 1); }
+  .lm-canvas{ transform: translate(-50%,-50%); zoom: var(--tv-scale, 1); }
+}
+.hidden-by-design{ display: none !important; }
+
+
+/* ===== 歌词模式（来自 v7-monet-lyrics.html） ===== */
+
+/* ============================================================
+   一起听 · 歌词模式（沉浸）v10
+   左栏：封面 + 歌名 + 歌手 + 波形进度   （信息全部收在封面底下）
+   右栏：只有歌词轨道，铺满整块
+   无歌词：#nolyrics
+   ============================================================ */
+:root{
+  --bg:#08070A;
+  --accent:#FA2D55;
+
+  --lm-text:#FFFFFF;
+  --lm-bg:#08070A;
+  --lm-muted:rgba(255,255,255,.54);
+  /* 相邻行的 alpha 三档对齐 am_atv：已唱 .94 / 手动浏览 .45 / 其它 .18 */
+  --lm-dim-1:rgba(255,255,255,.45);
+  --lm-dim-2:rgba(255,255,255,.29);
+  --lm-dim-3:rgba(255,255,255,.18);
+
+  /* 逐字高亮（对齐 am_atv KaraokeMaskRamp）：一层白字 + 一次 alpha 遮罩。
+     遮罩只编码 alpha，不编码颜色 —— 已唱 .94、未唱 .18，中间 --feather 羽化。
+     feather 由 JS 按语种给：CJK 14px（更接近 Apple Music 的硬边）、非 CJK 28px。 */
+  --k-lit:.94;
+  --k-idle:.18;
+  --lm-rgb:255,255,255;
+  --k-unsung:rgba(255,255,255,.18);
+  --feather:28px;
+  --p:68%;
+  /* 播放头圆点外面那圈“挖空”描边，浅色主题下要反过来 */
+  --ring:rgba(8,7,10,.55);
+
+  --ease-line:cubic-bezier(.4,.1,0,1);
+  --ease-scale:cubic-bezier(.2,.06,0,1);
+  --ease-emph:cubic-bezier(.2,0,.23,1.3);
+}
+.lm-canvas{
+  position:absolute;left:50%;top:50%;width:1920px;height:1080px;overflow:hidden;transform-origin:center center;
+  display:flex;align-items:center;padding:60px 88px;
+}
+
+/* ---------- 背景 ---------- */
+.lm-wash{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;}
+.lm-wash::before{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:
+    radial-gradient(880px 620px at 4% 6%,rgba(250,45,85,.20),transparent 64%),
+    radial-gradient(820px 560px at 98% 96%,rgba(255,92,122,.11),transparent 66%),
+    radial-gradient(620px 440px at 46% -12%,rgba(140,25,55,.16),transparent 68%);
+}
+.lm-wash::after{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:radial-gradient(114% 92% at 44% 50%,transparent 40%,rgba(0,0,0,.58) 100%);
+}
+.art-glow{
+  position:absolute;left:-2%;top:50%;width:760px;height:760px;margin-top:-380px;
+  border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle at 42% 40%,rgba(250,45,85,.34),rgba(176,19,55,.18) 46%,transparent 72%);
+  filter:blur(48px);opacity:.42;transition:opacity .5s ease;
+}
+
+/* ---------- 左栏：封面 + 信息 ---------- */
+.lm-left{position:relative;z-index:2;flex:0 0 456px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;}
+
+.cover-stage{position:relative;width:456px;height:456px;display:grid;place-items:center;}
+.cover-stage::before{
+  content:"";position:absolute;top:-52px;right:-52px;bottom:-52px;left:-52px;border-radius:50%;z-index:0;
+  background:radial-gradient(circle at 44% 42%,rgba(250,45,85,.30),rgba(255,92,122,.13) 44%,transparent 74%);
+  filter:blur(22px);
+}
+.lm-cover{
+  position:relative;z-index:1;width:456px;height:456px;border-radius:34px;overflow:hidden;
+  box-shadow:0 52px 104px -34px rgba(0,0,0,.95),0 0 0 1px rgba(255,255,255,.10);
+}
+.lm-cover::before{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:
+    radial-gradient(28% 20% at 20% 13%,rgba(255,206,216,.88),transparent 68%),
+    radial-gradient(58% 48% at 74% 84%,#C2153E 0%,rgba(194,21,62,0) 72%),
+    radial-gradient(46% 38% at 88% 8%,rgba(250,45,85,.95),transparent 64%),
+    linear-gradient(160deg,#5E1224 0%,#2B0712 54%,#0B0206 100%);
+}
+.lm-cover::after{
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+  background:
+    radial-gradient(46% 46% at 50% 50%,transparent 58%,rgba(4,2,8,.48) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.22'/%3E%3C/svg%3E");
+  mix-blend-mode:overlay;
+}
+.lm-cover img{position:relative;z-index:3;width:100%;height:100%;object-fit:cover;display:block;}
+.lm-cover.has-art::after{opacity:.32;}
+.lm-cover .arc{display:none;}
+.lm-cover .arc2{
+  position:absolute;left:50%;top:52%;width:134px;height:134px;margin:-67px 0 0 -67px;
+  border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.72),rgba(255,140,168,.20) 58%,transparent 72%);
+  filter:blur(4px);
+}
+.lm-cover .sheen{
+  position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;
+  background:linear-gradient(118deg,transparent 26%,rgba(255,255,255,.14) 44%,rgba(255,255,255,.03) 52%,transparent 68%);
+  mix-blend-mode:screen;
+}
+
+/* 封面底下：歌名 / 歌手 / 波形 / 时间，宽度与封面齐 */
+.lm-meta{width:456px;margin-top:36px;text-align:center;}
+.lm-title{
+  margin:0;font-size:34px;font-weight:800;line-height:1.22;letter-spacing:-.025em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lm-artist{
+  margin:9px 0 0;font-size:14px;font-weight:500;line-height:1.4;color:var(--lm-muted);
+  letter-spacing:.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lm-artist i{font-style:normal;color:rgba(var(--ink),.30);margin:0 8px;}
+
+.wbar{position:relative;height:48px;display:flex;align-items:center;margin-top:24px;cursor:pointer;}
+.wbars{display:flex;align-items:center;gap:3px;width:100%;height:100%;}
+.wbars i{
+  flex:1 1 0;min-width:0;border-radius:999px;background:rgba(var(--ink),.24);
+  transition:background .18s ease,transform .18s var(--ease-out);
+}
+/* vynody：已播 = 纯白 Colors.white，未播 = white24；播放头只靠 clipRect 硬切分 */
+.wbars i.on{background:rgba(var(--ink),1);}
+.wbars i.head{background:rgba(var(--ink),1);box-shadow:0 0 12px rgba(var(--ink),.55);}
+.wbar:hover .wbars i{transform:scaleY(1.06);}
+.wbar .wdot{
+  position:absolute;top:50%;left:0;width:13px;height:13px;margin:0;border-radius:50%;
+  background:var(--accent,#FA2D55);
+  box-shadow:0 2px 10px rgba(0,0,0,.38),0 0 0 3px var(--ring,rgba(255,255,255,.85));
+  pointer-events:none;transform:translate(-50%,-50%);z-index:5;
+}
+.wtimes{display:flex;justify-content:space-between;margin-top:8px;
+  font-size:11px;color:rgba(var(--ink),.44);font-variant-numeric:tabular-nums;letter-spacing:.04em;}
+
+/* ---------- 右栏：只有歌词 ---------- */
+.lm-right{position:relative;z-index:2;flex:1;min-width:0;display:flex;flex-direction:column;
+  justify-content:center;padding-left:80px;}
+
+.lm-lines{display:block;text-align:center;width:100%;min-width:0;
+  transition:opacity .4s ease;
+  /* am_atv：歌词轨道上下两端做 alpha 渐隐，让进出场的行是"淡出"而不是"消失" */
+  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 6%,#000 88%,transparent 100%);
+  mask-image:linear-gradient(180deg,transparent 0,#000 6%,#000 88%,transparent 100%);}
+.lm-line{
+  display:block;max-width:100%;margin:12px 0;text-align:center;
+  line-height:1.3;white-space:normal;overflow-wrap:anywhere;word-break:break-word;
+  transition:opacity .45s var(--ease-line),transform .6s var(--ease-scale),color .45s linear,font-size .45s var(--ease-scale);
+  will-change:transform,opacity;
+}
+.lm-line.dim{font-size:36px;font-weight:500;color:var(--lm-dim-1);transform:scale(.90);}
+.lm-line.dim.far{font-size:32px;color:var(--lm-dim-2);transform:scale(.82);}
+.lm-line.dim.far3{font-size:28px;color:var(--lm-dim-3);transform:scale(.76);}
+.lm-line.current{
+  margin:30px 0 28px;font-size:68px;font-weight:800;line-height:1.24;
+  transform:none;letter-spacing:-.025em;
+  transition:transform .8s var(--ease-emph),opacity .4s linear;
+}
+
+/* am_atv 的 KaraokeMaskRamp：文字只画一次（整行恒全亮），进度靠一层水平渐变遮罩编码 alpha。
+   遮罩只有一条软边（--fw），所以推进是连续的，不会出现"一个字一个字跳"的闪烁。
+   每帧只写一个 --p，样式开销恒定。 */
+.lyr{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;max-width:100%;}
+.lyr-line{
+  grid-area:1/1;max-width:100%;white-space:nowrap;
+}
+.lm-line .lm-trans{display:block;font-size:.5em;font-weight:500;line-height:1.5;letter-spacing:0;
+  color:rgba(var(--lm-rgb),.60);margin-top:.14em;overflow:hidden;text-overflow:ellipsis;}
+.lm-line.current{color:var(--lm-text);}
+.lm-line.current .lyr-line{
+  --p:1;--fw:64px;
+  -webkit-mask-image:linear-gradient(90deg,#000 0 calc(var(--p) * 100% - var(--fw)),rgba(0,0,0,.20) calc(var(--p) * 100%));
+  mask-image:linear-gradient(90deg,#000 0 calc(var(--p) * 100% - var(--fw)),rgba(0,0,0,.20) calc(var(--p) * 100%));
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+}
+/* 关掉歌词特效：不要遮罩、不要逐字，整行给到全亮 —— 之前这里没人写 alpha，
+   span 默认停在 --k-idle(.18)，所以一关特效整屏歌词就暗到看不清 */
+.lyrics-mode.effects-off .lm-line.current .lyr-line{
+  -webkit-mask-image:none;mask-image:none;
+}
+.lyrics-mode.effects-off{
+  --lm-dim-1:rgba(var(--lm-rgb),.58);
+  --lm-dim-2:rgba(var(--lm-rgb),.42);
+  --lm-dim-3:rgba(var(--lm-rgb),.28);
+}
+
+/* ---------- 无歌词：右半屏只剩 歌名 / 歌手 / 波形进度，放大排 ---------- */
+.lm-player{display:none;width:100%;text-align:center;}
+
+.p-title{
+  margin:0 auto;max-width:1040px;font-size:76px;font-weight:800;line-height:1.15;letter-spacing:-.032em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.p-sub{
+  margin:22px 0 0;font-size:20px;font-weight:500;line-height:1.4;color:var(--lm-muted);
+  letter-spacing:.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.p-sub i{font-style:normal;color:rgba(var(--ink),.28);margin:0 13px;}
+.p-sub em{font-style:normal;color:rgba(var(--ink),.46);}
+
+.p-wbar{margin:66px auto 0;width:760px;max-width:100%;height:100px;}
+.p-wbar .wbars{gap:2.2px;}
+
+.lm-player .wtimes{
+  width:760px;max-width:100%;margin:18px auto 0;
+  font-size:12.5px;color:rgba(255,255,255,.46);letter-spacing:.06em;
+}
+
+body.nolyrics .lm-lines{display:none;}
+body.nolyrics .lm-player{display:block;}
+/* 无歌词时歌名/歌手/进度都挪到右半屏，左栏只留封面，避免信息出现两遍 */
+body.nolyrics .lm-meta{display:none;}
+
+/* 无歌词时把封面色铺满整屏，别让右半屏死黑 */
+body.nolyrics .art-glow{opacity:.78;width:1120px;height:1120px;margin-top:-560px;left:-10%;}
+body.nolyrics .lm-wash::before{
+  background:
+    radial-gradient(1500px 1080px at 16% 48%,rgba(250,45,85,.20),transparent 66%),
+    radial-gradient(1240px 900px at 86% 42%,rgba(255,92,122,.13),transparent 68%),
+    radial-gradient(960px 720px at 56% 112%,rgba(120,20,46,.20),transparent 70%);
+}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
+
+/* ================= 项目级补充（真实工程接线） ================= */
+.lyrics-mode{
+  position:fixed; top:0;right:0;bottom:0;left:0; z-index:60; overflow:hidden;
+  background:var(--lm-bg,#08070A);
+  /* 关键：必须显式声明 color。靠 body 的 color 继承的话，
+     浅色主题下歌词页会拿到深墨色字，压在深色背景上＝看不见 */
+  color:var(--lm-text);
+  visibility:hidden; opacity:0;
+  transition:opacity .3s ease;
+}
+.lyrics-mode.active{ visibility:visible; opacity:1; }
+
+.hidden{ display:none !important; }
+body.show-source #mo, body.show-exit #mo{ opacity:1; pointer-events:auto; }
+
+.q-empty{
+  display:flex; align-items:center; justify-content:center;
+  padding:26px 0; font-size:15px; color:rgba(255,255,255,.32);
+}
+.qr-box img{ width:100%; height:100%; display:block; border-radius:12px; }
+
+/* ---------- 轻提示（JS 只切 .show，样式必须自带隐藏态，否则会裸露在屏幕左上角） ---------- */
+#toast{
+  position:fixed; left:50%; bottom:150px; z-index:120;
+  max-width:min(880px, 72vw); padding:15px 30px;
+  display:flex; align-items:center; justify-content:center; text-align:center;
+  font-size:20px; font-weight:600; line-height:1.4; letter-spacing:-.01em; color:#fff;
+  border-radius:999px; pointer-events:none;
+  background:rgba(24,22,28,.80);
+  -webkit-backdrop-filter:blur(26px) saturate(180%);
+  backdrop-filter:blur(26px) saturate(180%);
+  box-shadow:0 26px 64px -22px rgba(0,0,0,.88),inset 0 1px 0 rgba(255,255,255,.10),0 0 0 1px rgba(255,255,255,.09);
+  opacity:0; visibility:hidden; transform:translate(-50%,16px);
+  transition:opacity .26s ease, transform .34s cubic-bezier(.2,.06,0,1), visibility 0s linear .26s;
+}
+#toast.show{
+  opacity:1; visibility:visible; transform:translate(-50%,0);
+  transition:opacity .26s ease, transform .34s cubic-bezier(.2,.06,0,1);
+}
+
+/* ---------- 歌词当前行：单行不换行，超长由 JS 逐级缩字号 ---------- */
+.lm-line{ white-space:nowrap; }
+.lyr{ grid-template-columns:minmax(0,1fr); }
+.lyr > *{ max-width:100%; white-space:nowrap; }
+
+/* ================= 浅色主题（现在这套 UI 的对偶，不是旧版的样子） ================= */
+body:not(.theme-dark){
+  --bg:#F2F2F7;
+  --card-glass-a:rgba(255,255,255,.88);
+  --card-glass-b:rgba(255,255,255,.74);
+  --card-2:#FFFFFF;
+  --text:#111114;
+  --text-2:rgba(17,17,20,.66);
+  --text-3:rgba(17,17,20,.44);
+  --line:rgba(0,0,0,.09);
+  --line-2:rgba(0,0,0,.16);
+  --track:rgba(0,0,0,.14);
+  --ink:17,17,20;
+  --shadow:0 24px 56px -26px rgba(0,0,0,.26), 0 2px 8px rgba(0,0,0,.06);
+}
+body:not(.theme-dark) .brand-mark{background:rgba(0,0,0,.045);border-color:rgba(0,0,0,.085);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 10px 22px -20px rgba(0,0,0,.45);}
+body:not(.theme-dark) .status-bar{background:rgba(255,255,255,.78);border-color:rgba(0,0,0,.075);
+  box-shadow:0 10px 24px -20px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.9);}
+body:not(.theme-dark) .theme-btn{background:rgba(255,255,255,.78);border-color:rgba(0,0,0,.075);}
+body:not(.theme-dark) .bed{opacity:.12;}
+body:not(.theme-dark) .now-card .bed{opacity:.10;}
+body:not(.theme-dark) .mo-card{background:linear-gradient(180deg,#FFFFFF,#F7F7FA);border-color:rgba(0,0,0,.10);}
+body:not(.theme-dark) .src-opt{background:rgba(0,0,0,.035);}
+body:not(.theme-dark) .q-empty{color:rgba(17,17,20,.34);}
+
+/* 歌词模式也要有黑白两套：之前是锁死深色，用户在浅色主题下进来
+   拿到的是「深底 + 深字」，歌名和歌词全糊在黑里。现在跟随主题。 */
+body:not(.theme-dark) .lyrics-mode{
+  --lm-bg:#F1F1F5;
+  --lm-text:#111114;
+  --lm-muted:rgba(17,17,20,.56);
+  --lm-dim-1:rgba(17,17,20,.46);
+  --lm-dim-2:rgba(17,17,20,.30);
+  --lm-dim-3:rgba(17,17,20,.19);
+  --lm-rgb:17,17,20;
+  --k-lit:.92;
+  --k-idle:.20;
+  --ink:17,17,20;
+  --text:#111114;
+  --text-2:rgba(17,17,20,.66);
+  --text-3:rgba(17,17,20,.44);
+  --line:rgba(0,0,0,.10);
+  --line-2:rgba(0,0,0,.16);
+  --track:rgba(0,0,0,.14);
+  --card-glass-a:rgba(255,255,255,.86);
+  --card-glass-b:rgba(255,255,255,.70);
+  --card-2:#FFFFFF;
+  --shadow:0 24px 56px -26px rgba(0,0,0,.20);
+  --ring:rgba(255,255,255,.85);
+}
+body:not(.theme-dark) .lm-wash::before{
+  background:
+    radial-gradient(880px 620px at 4% 6%,rgba(250,45,85,.13),transparent 64%),
+    radial-gradient(820px 560px at 98% 96%,rgba(255,92,122,.09),transparent 66%),
+    radial-gradient(620px 440px at 46% -12%,rgba(140,25,55,.05),transparent 68%);
+}
+body:not(.theme-dark) .lm-wash::after{
+  background:radial-gradient(114% 92% at 44% 50%,transparent 46%,rgba(0,0,0,.10) 100%);
+}
+body:not(.theme-dark) .art-glow{opacity:.20;}
+body:not(.theme-dark) .cover-stage::before{opacity:.34;}
+body:not(.theme-dark) .lm-cover{box-shadow:0 40px 84px -34px rgba(0,0,0,.32),0 0 0 1px rgba(0,0,0,.06);}
+body:not(.theme-dark) .lm-cover::after{
+  background:radial-gradient(46% 46% at 50% 50%,transparent 64%,rgba(0,0,0,.22) 100%);
+}
+
+/* ---- 浅色主题：主页 / 浮层里所有硬编码白色的反色 ---- */
+body:not(.theme-dark) .play::before{border-color:rgba(0,0,0,.16);}
+body:not(.theme-dark) .play:hover::before{border-color:rgba(0,0,0,.28);}
+body:not(.theme-dark) .play.is-playing::before{animation-name:ringBreathLight;}
+body:not(.theme-dark) .play.is-press::after{
+  border-color:rgba(0,0,0,.42);
+  animation-name:playRingLight;
+}
+body:not(.theme-dark) .sep{background:rgba(0,0,0,.10);}
+body:not(.theme-dark) .lyric-btn{
+  background:rgba(0,0,0,.045);border-color:rgba(0,0,0,.12);
+  box-shadow:0 10px 24px -14px rgba(0,0,0,.18);
+}
+body:not(.theme-dark) .more-btn{
+  background:rgba(0,0,0,.035);box-shadow:0 8px 20px -14px rgba(0,0,0,.16);
+}
+body:not(.theme-dark) .action-btn{
+  background:rgba(0,0,0,.05);box-shadow:0 12px 26px -16px rgba(0,0,0,.16);
+}
+body:not(.theme-dark) .q-refresh:hover{background:rgba(0,0,0,.06);}
+body:not(.theme-dark) .switch{background:rgba(0,0,0,.14);}
+body:not(.theme-dark) .switch::after{box-shadow:0 2px 6px rgba(0,0,0,.22),0 0 0 1px rgba(0,0,0,.06);}
+/* :not(.prim):not(.danger) —— 否则会把红底按钮刷成浅底白字（看不见） */
+body:not(.theme-dark) .mo-btn:not(.prim):not(.danger){background:rgba(0,0,0,.05);}
+body:not(.theme-dark) .mo-x{background:rgba(0,0,0,.05);}
+body:not(.theme-dark) .mo-card{
+  box-shadow:0 40px 90px -34px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.06);
+}
+body:not(.theme-dark) .src-qr{background:#fff;}
+body:not(.theme-dark) .src-code{background:rgba(255,255,255,.92);border-color:rgba(0,0,0,.12);}
+body:not(.theme-dark) .q-empty{color:rgba(17,17,20,.34);}
+body:not(.theme-dark).lowfx .glass{background:rgba(255,255,255,.96);}
+
+/* ================= 退出确认 =================
+   这块是给客厅大屏看的（1920x1080，观看距离 2~3 米），不是手机。
+   原来的 520px 宽 + 14px 正文，在 1080p 上相当于手机字号，两条说明挤成
+   一小坨，站在沙发上也读不清 —— 用户说的"太挤"就是这个。
+   重排原则：加宽、放大字号、拉开行距和段间距、按钮高度给足。 */
+.mo-card.narrow{width:700px;padding:52px 56px 46px;border-radius:32px;}
+.mo-card.narrow h3{
+  font-size:36px;font-weight:700;letter-spacing:0;line-height:1.3;
+}
+.mo-card.narrow .mo-sub{
+  margin-top:22px;font-size:20px;line-height:1.75;letter-spacing:0;
+  /* 正文从 text-3 提到 text-2：电视上要凑近了才看得清的低对比度就是折磨 */
+  color:var(--text-2);
+}
+.mo-card.narrow .mo-sub.note{
+  margin-top:14px;font-size:18px;color:var(--text-3);
+  padding-top:18px;border-top:1px solid var(--line);
+}
+.mo-card.narrow .mo-btns{margin-top:44px;gap:20px;}
+/* 两个按钮等宽铺满，遥控器上更容易点中 */
+.mo-card.narrow .mo-btn{
+  flex:1 1 0;justify-content:center;height:76px;padding:0 28px;
+  font-size:20px;border-radius:20px;gap:12px;
+}
+.mo-card.narrow .mo-btn svg{width:22px;height:22px;}
+
+/* ================= 音源弹窗：导入自定义音源（旧功能，按现在 UI 重新排版） ================= */
+.src-group{
+  margin-top:18px;padding-top:16px;border-top:1px solid var(--line);
+}
+.src-group h4{
+  margin:0 0 10px;font-size:13px;font-weight:600;letter-spacing:.02em;color:var(--text-3);
+}
+.src-import-row{display:flex;gap:14px;align-items:stretch;}
+.src-qr{
+  flex:0 0 92px;width:92px;height:92px;border-radius:14px;background:rgba(255,255,255,.06);
+  border:1px solid var(--line);object-fit:contain;padding:6px;
+  font-size:0;color:transparent;   /* 二维码还没回来时不要露出 alt 文字 */
+}
+.src-import-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;justify-content:center;}
+.src-code{
+  width:100%;min-height:74px;resize:vertical;border-radius:14px;padding:11px 13px;
+  background:rgba(0,0,0,.28);border:1px solid var(--line);color:var(--text);
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;
+}
+.src-foot{margin-top:10px;font-size:12px;color:var(--text-3);}
+/* 当前音源：一行文字就够，不再用四个大卡片占半屏 */
+.src-current{
+  margin:14px 0 0;padding:12px 16px;border-radius:14px;
+  background:rgba(var(--ink),.05);border:1px solid var(--line);
+  font-size:13.5px;color:var(--text-2);line-height:1.4;
+}
+.src-current b{color:var(--text);font-weight:600;}
+/* 音质显示 — 的时候弱化，但有值就正常显示 */
+#currentQuality.is-empty{color:var(--text-3);}
+
+/* ================= 低配兜底：弱设备自动关闭大面积模糊 ================= */
+body.lowfx .glass,
+body.lowfx .now-card,
+body.lowfx .queue-card,
+body.lowfx .qr-card,
+body.lowfx .status-bar,
+body.lowfx .mo,
+body.lowfx .theme-btn{
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+}
+body.lowfx .glass{background:rgba(20,18,25,.94);}
+body.lowfx .ambient{filter:none;opacity:.35;}
+body.lowfx .bed{filter:none;opacity:.10;}
+body.lowfx .art-glow{filter:none;opacity:.30;}
+body.lowfx .cover-stage::before{filter:none;opacity:.55;}
+body.lowfx .lm-cover::after,.cover.has-art::after{mix-blend-mode:normal;}
+
+/* 弱设备上的交互手感：焦点移动和歌词模式切换都要轻。
+   box-shadow 过渡每帧重算阴影、backdrop-filter/大 blur 都是 2GB 投影仪卡顿大头。
+   这里把过渡砍到只剩 transform（合成层），歌词页切换改硬切，避免移动按钮/切模式时掉帧。 */
+body.lowfx button.focused,
+body.lowfx .ctrl,
+body.lowfx .action-btn,
+body.lowfx .theme-btn{
+  transition:transform .16s ease,color .16s ease;
+}
+body.lowfx .lyrics-mode{
+  transition:none;
+}
+body.lowfx .lyrics-mode .lm-wash::before,
+body.lowfx .lyrics-mode .lm-wash::after{
+  background:none;
+}
+
+/* ================= 老内核兼容：flex gap 兜底 =================
+   投影仪（小明 Q3 Max / FengOS）的 WebView 实测只有 Chrome 66，
+   而 flex 的 gap 要 Chrome 84 才支持。gap 被整条忽略后，页面里所有靠 gap
+   撑开的间距直接归零：播放控制按钮挤成一坨、队列行距消失、进度条波形柱粘成
+   一条实线 —— 用户看到的就是"文字和按钮都错位了"。
+
+   注意不能用 @supports 判断：Chrome 66 支持 grid 的 gap，所以
+   CSS.supports("gap","3px") 返回 true，会误判成"支持"。
+   真正的探测在 tv-host.html 的 body 开头（量两个方块的实际宽度），
+   失败才给 <html> 加 .no-flex-gap，这里只负责补间距。
+   新内核没有这个类，下面一条都不会生效。 */
+html.no-flex-gap .topbar > * + *{margin-left:28px;}
+html.no-flex-gap .top-right > * + *{margin-left:10px;}
+html.no-flex-gap .controls > * + *{margin-left:42px;}
+/* 歌词模式已经绝对定位在右下角，不能再吃这一圈 margin */
+html.no-flex-gap .controls > .lyric-btn{margin-left:0;}
+html.no-flex-gap .lyric-btn > * + *{margin-left:10px;}
+html.no-flex-gap .action-btn > * + *{margin-left:10px;}
+html.no-flex-gap .vol-mini > * + *{margin-left:8px;}
+/* 波形柱：3px 缝没了就成一条线，必须补 */
+html.no-flex-gap .wbars > * + *{margin-left:3px;}
+html.no-flex-gap .p-wbar .wbars > * + *{margin-left:2.2px;}
+html.no-flex-gap .eq > * + *{margin-left:2px;}
+html.no-flex-gap .q-list > * + *{margin-top:6px;}
+html.no-flex-gap .src-opt > * + *{margin-left:14px;}
+html.no-flex-gap .mo-foot > * + *{margin-left:16px;}
+html.no-flex-gap .mo-btns > * + *{margin-left:12px;}
+html.no-flex-gap .mo-btn > * + *{margin-left:9px;}
+html.no-flex-gap .src-import-row > * + *{margin-left:14px;}
+html.no-flex-gap .src-import-copy > * + *{margin-top:8px;}
+
+/* #toast 的 max-width 用了 min()，那是 Chrome 79+ 的语法，66 会整条丢弃。
+   先给一个能用的固定值兜底，新内核再用 min() 覆盖。 */
+#toast{max-width:880px;}
+
+/* ================= 弹层居中修正 =================
+   .mo 是 grid + place-items:center，但弹窗外面还套了一层 #exitModal / #sourceModal。
+   这层作为 grid item 会按"内容宽度"收缩，某些内核/缩放下推导出来的位置会偏左
+   （实测 1920 宽时卡片左 598、右余 718，肉眼能看出歪）。
+   把包装层直接铺满 + flex 居中，只依赖一层定位，不再做两层嵌套的尺寸推导。
+   .hidden 用的是 display:none !important，不会和这里的 display:flex 打架。 */
+#exitModal,
+#sourceModal{
+  width:100%;height:100%;
+  display:flex;align-items:center;justify-content:center;
+}
+
+/* ================= 大屏可读性：把偏小的字号抬上去 =================
+   这套界面的字号是按"设计稿 1920 宽"给的，但实际是投在客厅墙上、2~3 米外看。
+   用户反馈"点歌列表、退出房间、右上角、左上角字体太小"，说的就是这几处——
+   它们在 1080p 上只有 12~15px，相当于手机上的小字，隔远了根本读不出来。
+   统一抬到 15~25px 区间，同时把承载它们的容器一起加高，避免拥挤。 */
+
+/* 左上角品牌 */
+.brand-copy strong{font-size:25px;}
+.brand-copy small{font-size:11.5px;letter-spacing:.14em;margin-top:7px;}
+
+/* 右上角状态条 */
+.status-bar{height:52px;padding:0 8px;}
+.status-bar .seg{font-size:16px;height:30px;padding:0 16px;}
+.status-bar .dot{width:8px;height:8px;margin-right:9px;}
+.theme-btn{width:52px;height:52px;}
+.theme-btn svg{width:23px;height:23px;}
+
+/* 点歌列表 */
+.q-head h2{font-size:23px;}
+#queueCount{font-size:15.5px;}
+.q-count{font-size:15.5px;}
+.q-row{grid-template-columns:26px minmax(0,1fr) auto;padding:12px 14px;}
+.q-num{font-size:15px;}
+.q-meta strong{font-size:18px;}
+.q-meta small{font-size:14.5px;margin-top:4px;}
+.q-status{font-size:14px;}
+.more-btn{height:54px;font-size:17px;}
+.q-empty{font-size:16px;}
+
+/* 右下角操作按钮（含退出房间、歌词模式） */
+.action-btn{font-size:18px;height:68px;padding:0 24px;}
+.action-btn+.action-btn{margin-left:10px;}
+
+/* 底部统计 */
+.stat span{font-size:13.5px;}
+.stat strong{font-size:30px;}
+/* 正在播放卡片右上角的「音源 / 音质」：标签只有 11.5px，2 米外基本糊成一条线 */
+.side-item{padding:0 24px;}
+.side-item span{font-size:14px;margin-bottom:8px;}
+.side-item strong{font-size:19px;}
+
+/* ============================================================
+   启动兜底屏（2026-11-01）
+   目的：任何时候都要有画面。后端不可达、首次启动、断网三种情况下
+        电视上不再是纯黑，而是「正在连接 / 连不上」的明确说明。
+   约束：纯静态渲染，不依赖任何接口与 JS 执行结果。
+   ============================================================ */
+.boot{
+  position: fixed; top:0; right:0; bottom:0; left:0; z-index: 200;
+  display: grid; place-items: center;
+  background:
+    radial-gradient(1000px 760px at 50% 42%, rgba(250,45,85,.13), transparent 64%),
+    #08070A;
+  transition: opacity .45s ease, visibility 0s linear .45s;
+}
+body.tv-ready .boot{ opacity: 0; visibility: hidden; }
+
+.boot-inner{ display: grid; justify-items: center; gap: 28px; text-align: center; transform: translateY(2%); }
+
+.boot-mark{
+  width: 140px; height: 140px; border-radius: 40px;
+  display: grid; place-items: center;
+  color: #FA2D55;
+  background: rgba(250,45,85,.12);
+  border: 1px solid rgba(250,45,85,.28);
+  box-shadow: 0 18px 50px -22px rgba(250,45,85,.65);
+}
+.boot-name{ font-size: 52px; font-weight: 800; letter-spacing: .02em; color: #FFFFFF; }
+
+.boot-wait{ display: flex; align-items: center; gap: 14px; font-size: 34px; color: #C2BFCE; }
+.boot-dot{
+  width: 12px; height: 12px; border-radius: 50%; background: #FA2D55;
+  animation: bootPulse 1.4s ease-in-out infinite;
+}
+@keyframes bootPulse{
+  0%, 100% { opacity: .3; transform: scale(.75); }
+  50%      { opacity: 1;  transform: scale(1); }
+}
+
+.boot-fail-line{ display: none; font-size: 34px; line-height: 1.55; color: #C2BFCE; }
+.boot-fail-line small{ display: block; margin-top: 14px; font-size: 24px; color: #918DA0; }
+body.tv-boot-fail .boot-wait{ display: none; }
+body.tv-boot-fail .boot-fail-line{ display: block; }
+body.tv-boot-fail .boot-dot{ animation: none; }
+
+.boot-room{ margin-top: 8px; font-size: 18px; font-weight: 600; letter-spacing: .22em; color: #6B6878; }
+
+/* 低功耗设备少一层动画 */
+body.low-power .boot-dot{ animation: none; opacity: 1; }

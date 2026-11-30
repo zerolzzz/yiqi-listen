@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一起听 TV · 音源导入</title>
+<link rel="stylesheet" href="/fonts.css?v=20261027">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b1116; color: #f3f7f9; font-family: var(--font-ui, "Yiqi Sans", "Microsoft YaHei", sans-serif); letter-spacing: 0; }
+  .card { width: min(44rem, calc(100vw - 2rem)); margin: 1rem auto; padding: 1.2rem; background: #121b22; border: 1px solid #2a3944; border-radius: 8px; }
+  h1 { margin: 0 0 .5rem; font-size: 1.25rem; color: #2ee6b2; }
+  p { margin: .2rem 0 .8rem; color: #9badb9; font-size: .9rem; line-height: 1.5; }
+  textarea { width: 100%; min-height: 12rem; padding: .7rem; resize: vertical; background: #0b1116; color: #f3f7f9; border: 1px solid #2a3944; border-radius: 6px; font: .85rem/1.5 ui-monospace, Consolas, monospace; }
+  .row { display: flex; gap: .6rem; align-items: center; margin-top: .8rem; flex-wrap: wrap; }
+  .btn { min-height: 2.6rem; padding: 0 1rem; border: 1px solid #2a3944; border-radius: 6px; background: #19242d; color: #f3f7f9; font: inherit; font-weight: 700; cursor: pointer; }
+  .btn.primary { border-color: #2ee6b2; color: #2ee6b2; background: rgba(46, 230, 178, .14); }
+  .file { display: inline-flex; align-items: center; min-height: 2.6rem; padding: 0 1rem; border: 1px dashed rgba(46, 230, 178, .5); border-radius: 6px; color: #2ee6b2; font-weight: 700; cursor: pointer; }
+  .file input { display: none; }
+  .status { min-height: 1.4rem; margin-top: .8rem; color: #9badb9; font-size: .85rem; }
+  .status.ok { color: #2ee6b2; }
+  .status.err { color: #ff7f7f; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>一起听 TV · 音源导入</h1>
+  <p>选择 LX 音源 .js 文件，或把音源脚本粘贴到下面，保存后电视会立即切换。</p>
+  <textarea id="code" placeholder="在此粘贴 LX 音源脚本"></textarea>
+  <div class="row">
+    <label class="file">选择音源文件<input id="file" type="file" accept=".js,text/javascript,application/javascript"></label>
+    <button id="save" class="btn primary" type="button">保存并启用</button>
+  </div>
+  <div id="status" class="status">还没有导入音源</div>
+</main>
+<script>
+(function () {
+  var token = new URLSearchParams(location.search).get("token") || "";
+  var code = document.getElementById("code");
+  var fileInput = document.getElementById("file");
+  var saveButton = document.getElementById("save");
+  var status = document.getElementById("status");
+  function setStatus(message, ok) {
+    status.textContent = message;
+    status.className = "status" + (ok ? " ok" : "");
+  }
+  fileInput.addEventListener("change", function () {
+    var file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    file.text().then(function (text) {
+      code.value = text;
+      setStatus("已读取 " + file.name + "，点击保存并启用", true);
+    }).catch(function (error) {
+      setStatus("读取文件失败：" + error.message, false);
+    });
+  });
+  saveButton.addEventListener("click", function () {
+    var value = code.value.trim();
+    if (value.length < 20) {
+      setStatus("请先选择或粘贴完整的 LX 音源脚本", false);
+      return;
+    }
+    saveButton.disabled = true;
+    setStatus("正在保存并启用…", true);
+    fetch("/api/host/source", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "x-source-import-token": token
+      },
+      body: JSON.stringify({ code: value, name: "" })
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) throw new Error(data.error || "保存失败");
+        return data;
+      });
+    }).then(function (data) {
+      setStatus("已保存并启用：" + (data.name || "自定义音源") + "，可以关闭本页面", true);
+    }).catch(function (error) {
+      setStatus("保存失败：" + error.message + "，请在电视上重新打开导入页面", false);
+    }).finally(function () {
+      saveButton.disabled = false;
+    });
+  });
+})();
+</script>
+</body>
+</html>

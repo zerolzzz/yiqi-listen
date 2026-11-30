@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08070A">
+  <title>控制室 · 一起听</title>
+  <link rel="preload" href="/fonts/yh-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css?v=20261027">
+  <link rel="stylesheet" href="/admin.css?v=20261027b">
+</head>
+<body class="theme-dark">
+  <div id="loginView" class="login-view hidden">
+    <div class="login-card">
+      <div class="login-logo"><svg width="34" height="34" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M12.4 23.2V9.1c0-.56.38-1.05.92-1.19l12.1-3.18c.7-.18 1.38.35 1.38 1.07V20.2" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="9.7" cy="24.1" rx="4.2" ry="3.5" transform="rotate(-17 9.7 24.1)" fill="currentColor"/><ellipse cx="24.3" cy="21.1" rx="4.2" ry="3.5" transform="rotate(-17 24.3 21.1)" fill="currentColor"/></svg></div>
+      <h1>控制室</h1>
+      <p>一起听 · 管理员设置</p>
+      <div class="form-stack">
+        <input id="adminUser" type="text" placeholder="账号" autocomplete="username">
+        <input id="adminPass" type="password" placeholder="密码" autocomplete="current-password">
+        <div id="loginStatus" class="status-line"></div>
+        <button id="loginSubmit" class="primary-btn" type="button">登录</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="appView" class="app-view hidden">
+    <aside class="side-nav">
+      <div class="side-brand">
+        <span class="side-logo"><svg width="34" height="34" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M12.4 23.2V9.1c0-.56.38-1.05.92-1.19l12.1-3.18c.7-.18 1.38.35 1.38 1.07V20.2" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="9.7" cy="24.1" rx="4.2" ry="3.5" transform="rotate(-17 9.7 24.1)" fill="currentColor"/><ellipse cx="24.3" cy="21.1" rx="4.2" ry="3.5" transform="rotate(-17 24.3 21.1)" fill="currentColor"/></svg></span>
+        <div><strong>控制室</strong><small>一起听 · MONET AUDIO LAB</small></div>
+      </div>
+      <nav>
+        <button class="nav-item active" data-panel="room">房间</button>
+        <button class="nav-item" data-panel="playback">播放与权限</button>
+        <button class="nav-item" data-panel="autoplay">自动播放</button>
+        <button class="nav-item" data-panel="lyrics">歌词</button>
+        <button class="nav-item" data-panel="source">音源</button>
+        <button class="nav-item" data-panel="account">账户</button>
+      </nav>
+      <div class="side-foot">
+        <button id="backToPlayer" class="ghost-btn" type="button">返回点歌</button>
+        <button id="logoutBtn" class="ghost-btn" type="button">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="admin-main">
+      <header class="admin-topbar">
+        <div>
+          <span class="kicker">CONTROL ROOM</span>
+          <h1 id="roomTitle">房间</h1>
+        </div>
+        <div class="room-status">
+          <span id="onlinePill" class="pill">0 人在线</span>
+          <span id="queuePill" class="pill">0 首待播</span>
+          <span id="currentPill" class="pill accent">未在播放</span>
+        </div>
+      </header>
+
+      <section class="panel active" data-panel-body="room">
+        <div class="card">
+          <div class="card-head"><h2>房间设置</h2><p>房间名称与定时关机</p></div>
+          <div class="link-row"><label for="adminRoomName">房间名称</label><input id="adminRoomName" type="text" autocomplete="off"><button id="adminRoomSave" type="button">保存</button></div>
+          <div class="link-row"><label for="adminShutdown">定时关机（分钟，0=取消）</label><input id="adminShutdown" type="number" min="0" max="10080"><button id="adminShutdownSave" type="button">设置</button></div>
+          <div id="roomStatus" class="status-line"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-body="playback">
+        <div class="card">
+          <div class="card-head"><h2>播放与权限</h2><p>播放控制、手机端权限与音质</p></div>
+          <div class="switch-row">
+            <label><input type="checkbox" id="adminAutoPlay"> 随机播放热门音乐</label>
+            <label><input type="checkbox" id="adminAllowSkip"> 允许切歌</label>
+            <label><input type="checkbox" id="adminRepeat"> 单曲循环</label>
+            <label><input type="checkbox" id="adminChildren"> 儿歌模式</label>
+          </div>
+          <div class="section-subhead">手机端显示</div>
+          <div class="switch-row">
+            <label><input type="checkbox" id="adminPhonePlayPause"> 手机播放/暂停</label>
+            <label><input type="checkbox" id="adminPhoneVolume"> 音量滑块</label>
+            <label><input type="checkbox" id="adminPhoneSource"> 右下角音源</label>
+          </div>
+          <div class="section-subhead">音质与过渡</div>
+          <div class="switch-row">
+            <label><input type="checkbox" id="adminCrossfade"> 音乐自然过渡（切歌淡入淡出）</label>
+            <label><input type="checkbox" id="adminAllowSeek"> 手机拖动进度条（默认关闭）</label>
+            <label><input type="checkbox" id="adminAllowQuality"> 手机切换音质（默认开启）</label>
+          </div>
+          <div class="link-row"><label for="adminCrossfadeSeconds">过渡时长</label><select id="adminCrossfadeSeconds"><option value="2">2 秒</option><option value="3">3 秒</option><option value="4">4 秒</option><option value="5">5 秒</option><option value="6">6 秒</option></select></div>
+          <div class="link-row"><label for="adminQuality">播放音质</label><select id="adminQuality"><option value="128k">流畅 128k</option><option value="320k">标准 320k</option><option value="flac">无损 FLAC</option><option value="flac24bit">Hi-Res 24bit</option><option value="hires">Hi-Res</option><option value="master">母带 Master</option><option value="max">自动最高</option></select></div>
+          <button id="adminClearQueue" class="mini-btn danger" type="button">清空点歌队列</button>
+          <div id="playbackStatus" class="status-line"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-body="autoplay">
+        <div class="card">
+          <div class="card-head"><h2>自动播放</h2><p>无人点歌时的随机播放规则</p></div>
+          <div class="switch-row">
+            <label><input type="checkbox" id="adminExcludeDj"> 过滤 DJ/Remix</label>
+            <label><input type="checkbox" id="adminExcludeNoisy"> 过滤吵闹歌曲</label>
+            <label><input type="checkbox" id="adminPreferChinese"> 优先中文歌曲</label>
+          </div>
+          <div class="link-row"><label for="adminForeignWeight">外语权重</label><input id="adminForeignWeight" type="number" min="0.01" max="1" step="0.01" value="0.15"></div>
+          <div class="section-subhead">热门随机平台权重（0=不随机该平台）</div>
+          <div class="weight-grid">
+            <div class="link-row"><label for="adminWeightTx">QQ音乐</label><input id="adminWeightTx" type="number" min="0" max="10" step="0.1" value="1"></div>
+            <div class="link-row"><label for="adminWeightWy">网易云</label><input id="adminWeightWy" type="number" min="0" max="10" step="0.1" value="1"></div>
+            <div class="link-row"><label for="adminWeightKw">酷我</label><input id="adminWeightKw" type="number" min="0" max="10" step="0.1" value="1"></div>
+            <div class="link-row"><label for="adminWeightKg">酷狗</label><input id="adminWeightKg" type="number" min="0" max="10" step="0.1" value="1"></div>
+          </div>
+          <div class="link-row"><label for="adminChartRefresh">榜单刷新（分）</label><input id="adminChartRefresh" type="number" min="5" max="1440" value="60"></div>
+          <div class="link-row"><label for="adminChartTtl">缓存（分）</label><input id="adminChartTtl" type="number" min="5" max="1440" value="60"></div>
+          <div class="link-row"><label for="adminChartLimit">每榜数量</label><input id="adminChartLimit" type="number" min="50" max="500" value="500"></div>
+          <div class="link-row"><label for="adminHistorySize">历史大小</label><input id="adminHistorySize" type="number" min="1" max="200" value="30"></div>
+          <div class="link-row"><label for="adminRepeatCooldown">重复冷却（分）</label><input id="adminRepeatCooldown" type="number" min="0" max="10080" value="120"></div>
+          <div class="link-row"><label for="adminExcludeKeywords">排除关键词</label><textarea id="adminExcludeKeywords" rows="4" placeholder="每行一个关键词"></textarea></div>
+          <div class="link-row"><label for="adminNoisyKeywords">吵闹关键词</label><textarea id="adminNoisyKeywords" rows="3" placeholder="每行一个关键词"></textarea></div>
+          <button id="adminSaveAutoPlay" class="primary-btn" type="button">保存自动播放设置</button>
+          <div id="autoplayStatus" class="status-line"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-body="lyrics">
+        <div class="card">
+          <div class="card-head"><h2>歌词</h2><p>歌词模式设置</p></div>
+          <div class="switch-row">
+            <label><input type="checkbox" id="adminLyricsTrans"> 歌词翻译</label>
+            <label><input type="checkbox" id="adminLyricsEffects"> 歌词效果（扫光·发光·模糊缩放）</label>
+          </div>
+          <div class="link-row lyrics-lines-row"><label>歌词显示行数</label><div class="lyrics-lines-options" id="adminLyricsLines"><button type="button" data-lines="1">1行</button><button type="button" data-lines="2">2行</button><button type="button" data-lines="3">3行</button><button type="button" data-lines="4">4行</button><button type="button" data-lines="5">5行</button><button type="button" data-lines="6">6行</button><button type="button" data-lines="7">7行</button><button type="button" data-lines="8">8行</button></div></div>
+          <div class="link-row lyrics-lines-row"><label>流畅模式</label><div class="lyrics-lines-options" id="adminLowPower"><button type="button" data-lowpower="auto">自动</button><button type="button" data-lowpower="on">开启</button><button type="button" data-lowpower="off">关闭</button></div></div>
+          <div class="link-row"><input id="adminLyricsBg" type="text" placeholder="背景图片/视频链接（留空=默认）" autocomplete="off"><button id="adminLyricsBgSave" type="button">应用</button></div>
+          <button id="adminLyricsBgUpload" class="mini-btn" type="button">上传本地背景</button>
+          <input id="adminLyricsBgFile" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.mp4,.webm,.ogg,.ogv,.mov,.m4v" hidden>
+          <div class="link-row opacity-row"><label for="adminLyricsBgOpacity">背景透明度</label><input id="adminLyricsBgOpacity" type="range" min="0" max="100" step="1" value="90"><span id="adminLyricsBgOpacityValue">90%</span></div>
+          <div id="lyricsStatus" class="status-line"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-body="source">
+        <div class="card">
+          <div class="card-head"><h2>音源</h2><p>LX 音源脚本管理</p></div>
+          <div id="sourceCurrent" class="source-current">正在读取当前音源…</div>
+          <textarea id="adminSourceCode" class="source-code" spellcheck="false" placeholder="粘贴 LX 音源脚本"></textarea>
+          <div class="link-row"><label for="adminSourceName">音源名称</label><input id="adminSourceName" type="text" placeholder="自定义音源" autocomplete="off"></div>
+          <button id="adminSourceSave" class="primary-btn" type="button">保存并启用</button>
+          <button id="adminSourceDelete" class="mini-btn danger" type="button">删除音源</button>
+          <div id="sourceStatus" class="status-line"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-body="account">
+        <div class="card">
+          <div class="card-head"><h2>账户</h2><p>修改管理员账号与密码</p></div>
+          <div class="form-stack">
+            <input id="acctCurrentPassword" type="password" placeholder="当前密码" autocomplete="current-password">
+            <input id="acctUsername" type="text" placeholder="新账号（3-24 位字母数字 . _ -）" autocomplete="username">
+            <input id="acctNewPassword" type="password" placeholder="新密码（6-72 位）" autocomplete="new-password">
+            <button id="acctSave" class="primary-btn" type="button">保存账户</button>
+            <div id="accountStatus" class="status-line"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="confirmModal" class="modal-mask hidden" role="dialog" aria-modal="true" aria-label="确认操作">
+    <div class="confirm-box">
+      <h3>确认操作</h3>
+      <p id="confirmMessage"></p>
+      <div class="confirm-actions">
+        <button id="confirmCancel" class="ghost-btn" type="button">取消</button>
+        <button id="confirmOk" class="primary-btn danger" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+  <script src="/admin.js?v=20260813-control"></script>
+</body>
+</html>

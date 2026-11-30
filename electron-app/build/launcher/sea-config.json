@@ -1,0 +1,7 @@
+{
+  "main": "build/launcher/launcher.js",
+  "output": "build/launcher/sea-blob.bin",
+  "disableExperimentalSEAWarning": true,
+  "useSnapshot": false,
+  "useCodeCache": false
+}

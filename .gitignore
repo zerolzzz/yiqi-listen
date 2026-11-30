@@ -1,0 +1,129 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+#
+# 这个仓库 = 「一起听」局域网点歌房。
+# 原则：只提交源码与配置；构建产物、运行数据、设计稿、一次性调试目录一律不进库。
+# 2026-11-28 补全：之前 lan/public 下 41 个文件只跟踪了 8 个，
+# electron-app/src 整个目录没进库（9.2 万行未备份），本次一次性修正。
+
+# ── 依赖 ──────────────────────────────────────────────
+/node_modules
+**/node_modules/
+/.pnpm-store/
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# ── 构建产物 ──────────────────────────────────────────
+# electron-builder 的输出（安装包、win-unpacked、临时解包目录）
+/electron-app/dist/
+/electron-app/_dist-stale-*/
+# 打包时塞进 runtime 的 node.exe（83MB，用 scripts/copy-node.ps1 生成）
+/electron-app/runtime/
+# Node SEA 打包出来的启动器（87MB，源码在同目录 make-launcher.cjs，可重新生成）
+/electron-app/build/launcher/yiqi-launcher.exe
+/electron-app/build/launcher/sea-blob.bin
+# 旧安装包 / 免安装版压缩包
+/*.zip
+/*.exe
+/*-Setup-*.exe
+/一起听局域网版.zip
+/一起听局域网版-安装程序.exe
+/一起听Windows版-安装程序.exe
+/installer/payload/
+/installer/build/
+/installer/verify-install/
+/dist/
+/out/
+
+# ── 运行期数据（绝对不能进库）──────────────────────────
+# sqlite 库、音频缓存、聊天文件、日志、host token
+/lan/data/
+**/lan-data/
+# Android TV 版同样会在 node-project/data 下生成 host token / sqlite / 聊天附件
+/android-tv/node-project/data/
+**/data/host-token.txt
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*crash.log
+*startup.log
+
+# ── 密钥与证书（开源仓库绝不入库）──────────────────────
+# 代码签名私钥、证书、各类凭据文件
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+/electron-app/build/codesign/
+.credentials*
+credentials.json
+*secret*.json
+
+# ── 设计稿与一次性素材 ────────────────────────────────
+# 这些是品牌资产，应单独归档（见 docs），不进代码库
+/design/
+/design-concept/
+/logo-drafts/
+/preview-cover-ink/
+/preview-cover-paper/
+# 临时调试截图 / 参考图 / 备份
+/tmp_dbg/
+/tmp_ref/
+/_backup-*/
+/_fix-*/
+/.tmp-chart-*/
+# 一次性诊断目录（旧版可执行文件副本、测试安装残留），体积大且含旧产物
+/_diag*/
+/_oldver/
+/_v19*/
+/_lock2/
+/_inst-t8/
+
+# ── 内部文档（作者私有，不进开源仓库）─────────────────
+# 审查报告、方案文档、设计上下文、交付说明，本地留存即可
+/docs/
+/.impeccable.md
+
+# ── 工具与会话产物 ────────────────────────────────────
+# 本地保留的旧 git 历史备份（含已废弃的私钥/令牌，绝不入库）
+/.git.old-*/
+/.git.bak*/
+/.workbuddy/
+/.box-agent/
+/.box-agent-scratch/
+/.codegraph/
+/.next/
+/.vinext/
+/coverage/
+/.wrangler/
+/outputs/
+/work/
+/site-package.tar.gz
+
+# ── .NET（windows-app 已冻结，仅留源码）───────────────
+/.dotnet/
+/.dotnet-home/
+/.nuget-packages/
+/.nuget-http-cache/
+/tools/dotnet-install.ps1
+/windows-app/bin/
+/windows-app/obj/
+
+# ── 杂项 ──────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.pem
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.dev-*.log
+.env*
+.vercel
+next-env.d.ts

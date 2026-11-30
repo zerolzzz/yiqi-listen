@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<script>
+(function () {
+  // 只算一次，之后锁定不再缩放。
+  // 之前的写法监听 resize/orientationchange，微信安卓 WebView 里 innerWidth 会
+  // 因地址栏/键盘/搜索跳转频繁抖动（哪怕只差 1~2px），每次抖动都重算 rem 基准，
+  // 整个用 rem 排版的界面就跟着忽大忽小 —— 用户说的"搜个歌界面突然变小"就是这个。
+  // 锁定后界面尺寸稳定，只在极端横竖屏切换时才需要用户自己刷新。
+  function applyScale() {
+    try {
+      var w = window.innerWidth || document.documentElement.clientWidth || 420;
+      // 用 screen.width 兜底：微信里 innerWidth 可能比真实屏幕窄（被 webview 布局压缩）
+      var sw = window.screen && window.screen.width;
+      if (sw && sw > w && sw <= 520) w = sw;
+      var s = Math.max(0.85, Math.min(1.15, w / 420));
+      document.documentElement.style.fontSize = (16 * s).toFixed(2) + "px";
+    } catch (e) {}
+  }
+  applyScale();
+})();
+</script>
+  <meta name="theme-color" content="#08070A">
+  <meta name="color-scheme" content="dark">
+  <title>一起听 · 点歌</title>
+  <link rel="preload" href="/fonts/yh-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css?v=20261027b">
+  <link rel="stylesheet" href="/index.css?v=20261101a">
+</head>
+<body>
+  <div class="wash" aria-hidden="true"></div>
+
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true">
+  <path d="M12.6 23.1V9.3c0-.57.39-1.06.93-1.2l11.4-3c.7-.19 1.39.35 1.39 1.08v13.9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="9.9" cy="24" rx="4" ry="3.3" transform="rotate(-17 9.9 24)" fill="currentColor"/>
+  <ellipse cx="23.7" cy="21.2" rx="4" ry="3.3" transform="rotate(-17 23.7 21.2)" fill="currentColor"/>
+</svg></span>
+      <div class="brand-text">
+        <b>一起听</b>
+        <span id="roomName">正在连接点歌房…</span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="connectionStatus" class="connection-pill">连接中</span>
+      <button id="adminButton" class="admin-btn" type="button">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="8.2" r="3.4" stroke="currentColor" stroke-width="1.9"/><path d="M5.2 20c.9-3.3 3.5-5 6.8-5s5.9 1.7 6.8 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        管理员
+      </button>
+      <button id="phoneThemeButton" class="theme-toggle" type="button" aria-label="切换主题">🌙</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- ================= 正在播放 ================= -->
+    <section class="now-panel glass">
+      <div class="p-row">
+        <div id="currentCover" class="mini-cover"><span>♪</span></div>
+        <div class="now-copy">
+          <span id="currentSource" class="kicker">等待点歌</span>
+          <h2 id="currentTitle">房间已就绪</h2>
+          <p id="currentArtist">用搜索框点一首歌</p>
+        </div>
+        <button id="phonePlayPause" class="phone-play" type="button" aria-label="播放/暂停">
+          <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
+      </div>
+      <div class="progress-block p-progress">
+        <span id="elapsed">0:00</span>
+        <div class="track"><span id="progress"></span></div>
+        <span id="duration">0:00</span>
+        <button id="qualityButton" class="quality-btn q-pill" type="button" aria-label="播放音质">320k</button>
+        <button id="lyricOffsetButton" class="quality-btn lyric-offset-btn" type="button" aria-label="歌词偏移">歌词 0.0s</button>
+      </div>
+      <div class="ps-block" aria-label="大屏进度条风格">
+        <div class="ps-head">
+          <span class="ps-label">大屏进度条</span>
+        </div>
+        <div class="ps-chips" id="psChips" role="radiogroup" aria-label="进度条风格">
+          <button class="ps-chip active" data-skin="wave" type="button" role="radio" aria-checked="true">波形</button>
+          <button class="ps-chip" data-skin="plain" type="button" role="radio" aria-checked="false">普通</button>
+        </div>
+      </div>
+      <div class="room-controls p-tools" aria-label="房间控制">
+        <button id="repeatButton" class="tool" type="button" aria-pressed="false">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M16.6 4 19.6 7l-3 3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.6 7H7.8A3.8 3.8 0 0 0 4 10.8v.5M7.4 20l-3-3 3-3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17h11.8A3.8 3.8 0 0 0 19.6 13.2v-.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="repeatLabel">单曲循环</span>
+        </button>
+        <button id="skipButton" class="tool" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 5.5v13L14.8 12 6 5.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M18 5v14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          切歌
+        </button>
+        <button id="restartButton" class="tool" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 5v6h6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          重播
+        </button>
+        <button id="lyricsModeButton" class="tool primary" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h11M4 12h8M4 17h13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          歌词模式
+        </button>
+      </div>
+    </section>
+
+    <!-- ================= 搜索（音乐 / B站） ================= -->
+    <section class="search-panel">
+      <div class="searchwrap">
+        <div class="kind-tabs seg" role="tablist" aria-label="搜索类型">
+          <button id="kindMusic" class="kind-tab active" type="button" role="tab" aria-selected="true">音乐</button>
+          <button id="kindBili" class="kind-tab" type="button" role="tab" aria-selected="false">B站</button>
+        </div>
+        <div class="search-row">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6.6" stroke="currentColor" stroke-width="1.9"/><path d="M16 16l4 4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          <input id="searchInput" type="search" placeholder="输入歌名或歌手" autocomplete="off">
+          <button id="searchButton" type="button">搜索</button>
+        </div>
+      </div>
+
+      <!-- ================= 快捷入口 ================= -->
+      <div class="entries">
+        <button id="playlistButton" class="entry" type="button">
+          <i><svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 6.5h9M5 11h12M5 15.5h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 10v8m0 0 2.4-2.4M18 18l-2.4-2.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></i>
+          歌单同步
+        </button>
+        <button id="localButton" class="entry" type="button">
+          <i><svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V5m0 0-4 4m4-4 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 15v3.2c0 .7.6 1.3 1.3 1.3h11.4c.7 0 1.3-.6 1.3-1.3V15" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></i>
+          本地音乐
+        </button>
+      </div>
+
+      <div id="searchStatus" class="search-status">输入歌名或歌手，搜到后点右侧「点歌」</div>
+      <ol id="searchResults" class="search-results"></ol>
+      <div id="pagination" class="pagination hidden">
+        <button id="pagePrev" type="button">上一页</button>
+        <span id="pageInfo" class="page-info"></span>
+        <button id="pageNext" type="button">下一页</button>
+      </div>
+    </section>
+
+    <!-- ================= 点歌队列 ================= -->
+    <section class="queue-panel" aria-label="点歌队列">
+      <div class="section-heading queue-heading">
+        <h2>点歌队列</h2>
+        <span id="queueCount" class="queue-count">0 首</span>
+      </div>
+      <ol id="queueList" class="queue-list">
+        <li class="empty-card">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg>
+          <b>队列还是空的</b>
+          <p>搜一首歌，它会直接出现在客厅电视上</p>
+          <button class="empty-cta" type="button" onclick="document.getElementById('searchInput').focus();window.scrollTo({top:0,behavior:'smooth'})">去搜一首</button>
+        </li>
+      </ol>
+      <div id="queuePagination" class="pagination hidden">
+        <button id="queuePagePrev" type="button">上一页</button>
+        <span id="queuePageInfo" class="page-info"></span>
+        <button id="queuePageNext" type="button">下一页</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= 歌单同步 ================= -->
+  <div id="playlistModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="歌单同步">
+    <div class="phone-panel">
+      <div class="phone-head"><strong>歌单同步</strong><button id="playlistClose" class="modal-close" type="button" aria-label="关闭">✕</button></div>
+      <p class="hint">粘贴各大音乐平台的公开歌单分享链接（网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕 / B站），识别后一键加入点歌队列。</p>
+      <div class="link-row">
+        <input id="playlistInput" type="text" placeholder="粘贴歌单分享链接" autocomplete="off">
+        <button id="playlistImport" class="go-btn" type="button">导入</button>
+      </div>
+      <div id="playlistStatus" class="status-line"></div>
+      <div class="section-subhead">我的歌单</div>
+      <div id="myPlaylistList" class="my-playlists"></div>
+      <div id="openPlaylistTitle" class="section-subhead" style="display:none"><span id="openPlaylistName"></span><span id="openPlaylistCount" class="open-count"></span></div>
+      <ol id="playlistList" class="queue-list"></ol>
+      <button id="playlistAddAll" class="primary-btn" type="button">全部点歌</button>
+      <div id="playlistPagination" class="pagination hidden">
+        <button id="playlistPagePrev" type="button">上一页</button>
+        <span id="playlistPageInfo" class="page-info"></span>
+        <button id="playlistPageNext" type="button">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 本地音乐 ================= -->
+  <div id="localModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="本地音乐">
+    <div class="phone-panel">
+      <div class="phone-head"><strong>本地音乐</strong><button id="localClose" class="modal-close" type="button" aria-label="关闭">✕</button></div>
+      <p class="hint">支持 MP3 / FLAC / WAV / M4A / AAC / OGG / Opus / WebM，单个文件最大 500MB。上传后可在电视上播放。</p>
+      <button id="localPick" class="primary-btn" type="button">选择本地音频上传</button>
+      <input id="localFileInput" type="file" accept="audio/*,.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.webm" multiple hidden>
+      <div id="localStatus" class="status-line"></div>
+      <ol id="localList" class="queue-list"></ol>
+    </div>
+  </div>
+
+  <!-- ================= 添加音源 ================= -->
+  <div id="phoneSourceModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="添加音源">
+    <div class="phone-panel">
+      <div class="phone-head"><strong>音源管理</strong><button id="phoneSourceClose" class="modal-close" type="button" aria-label="关闭">✕</button></div>
+      <p class="hint">粘贴 LX / CeruMusic 音源脚本，或选择 .js 文件，可添加多个音源。播放时按顺序依次尝试，某个音源失效会自动切换到下一个。</p>
+      <div class="link-row source-current-row">
+        <span>当前音源：<b id="phoneCurrentSource">加载中…</b></span>
+        <button id="phoneSourceReset" class="mini-btn danger" type="button">清空全部</button>
+      </div>
+      <div id="phoneSourceList" class="source-list"></div>
+      <div id="phoneSourceAddBlock" class="source-add-block">
+        <textarea id="phoneSourceCode" spellcheck="false" placeholder="在此粘贴音源脚本"></textarea>
+        <div class="link-row">
+          <input id="phoneSourceName" type="text" placeholder="音源名称（可选）" autocomplete="off">
+          <button id="phoneSourcePick" class="go-btn" type="button">选择文件</button>
+        </div>
+        <input id="phoneSourceFileInput" type="file" accept=".js,text/javascript,application/javascript" hidden>
+        <div id="phoneSourceStatus" class="status-line"></div>
+        <button id="phoneSourceSave" class="primary-btn" type="button">添加音源</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 管理员登录 ================= -->
+  <div id="adminLoginModal" class="phone-modal login-modal hidden" role="dialog" aria-modal="true" aria-label="管理员登录">
+    <div class="phone-panel login-panel">
+      <div class="phone-head"><strong>管理员登录</strong><button id="adminLoginClose" class="modal-close" type="button" aria-label="关闭">✕</button></div>
+      <div class="login-lock">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.6" y="10.4" width="14.8" height="9.6" rx="3" stroke="currentColor" stroke-width="1.9"/><path d="M8.2 10.4V8a3.8 3.8 0 0 1 7.6 0v2.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </div>
+      <p class="hint login-sub">输入管理员账号密码，才能改房间设置</p>
+      <div class="link-row"><input id="adminUser" type="text" placeholder="请输入账号" autocomplete="off"></div>
+      <div class="link-row"><input id="adminPass" type="password" placeholder="请输入密码"></div>
+      <div id="adminLoginStatus" class="status-line"></div>
+      <button id="adminLoginSubmit" class="primary-btn login-go" type="button">登 录</button>
+    </div>
+  </div>
+
+  <!-- ================= 管理员 ================= -->
+  <div id="adminModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="管理员">
+    <div class="phone-panel">
+      <div class="phone-head"><strong>管理员</strong><button id="adminClose" class="modal-close" type="button" aria-label="关闭">✕</button></div>
+
+      <div class="section-subhead">房间设置</div>
+      <div class="card-box">
+        <div class="link-row">
+          <input id="adminRoomName" type="text" placeholder="房间名称" autocomplete="off">
+          <button id="adminRoomSave" class="go-btn" type="button">保存</button>
+        </div>
+        <div class="link-row">
+          <input id="adminShutdown" type="number" min="0" max="10080" placeholder="定时关机（分钟，0=取消）">
+          <button id="adminShutdownSave" class="go-btn" type="button">设置</button>
+        </div>
+      </div>
+
+      <div class="section-subhead">播放控制</div>
+      <div class="card-box">
+        <div class="switch-row">
+          <label class="switch-line"><span>随机播放热门音乐</span><input type="checkbox" id="adminAutoPlay"></label>
+          <label class="switch-line"><span>允许切歌</span><input type="checkbox" id="adminAllowSkip"></label>
+          <label class="switch-line"><span>单曲循环</span><input type="checkbox" id="adminRepeat"></label>
+          <label class="switch-line"><span>儿童模式</span><input type="checkbox" id="adminChildren"></label>
+        </div>
+      </div>
+
+      <div class="section-subhead">手机端显示</div>
+      <div class="card-box">
+        <div class="switch-row">
+          <label class="switch-line"><span>手机播放/暂停</span><input type="checkbox" id="adminPhonePlayPause"></label>
+          <label class="switch-line"><span>音量滑块</span><input type="checkbox" id="adminPhoneVolume"></label>
+          <label class="switch-line"><span>右下角音源</span><input type="checkbox" id="adminPhoneSource"></label>
+        </div>
+      </div>
+
+      <div class="section-subhead">无人点歌自动播放</div>
+      <div class="card-box">
+        <div class="switch-row">
+          <label class="switch-line"><span>过滤 DJ/Remix</span><input type="checkbox" id="adminExcludeDj"></label>
+          <label class="switch-line"><span>过滤吵闹歌曲</span><input type="checkbox" id="adminExcludeNoisy"></label>
+          <label class="switch-line"><span>优先中文歌曲</span><input type="checkbox" id="adminPreferChinese"></label>
+        </div>
+        <div class="link-row"><label for="adminForeignWeight">外语权重</label><input id="adminForeignWeight" type="number" min="0.01" max="1" step="0.01" value="0.15"></div>
+      </div>
+      <div class="section-subhead">热门随机平台权重（0=不随机该平台）</div>
+      <div class="card-box">
+        <div class="weight-grid">
+          <div class="link-row"><label for="adminWeightTx">QQ音乐</label><input id="adminWeightTx" type="number" min="0" max="10" step="0.1" value="1"></div>
+          <div class="link-row"><label for="adminWeightWy">网易云</label><input id="adminWeightWy" type="number" min="0" max="10" step="0.1" value="1"></div>
+          <div class="link-row"><label for="adminWeightKw">酷我</label><input id="adminWeightKw" type="number" min="0" max="10" step="0.1" value="1"></div>
+          <div class="link-row"><label for="adminWeightKg">酷狗</label><input id="adminWeightKg" type="number" min="0" max="10" step="0.1" value="1"></div>
+        </div>
+        <div class="link-row"><label for="adminChartRefresh">榜单刷新(分)</label><input id="adminChartRefresh" type="number" min="5" max="1440" value="60"></div>
+        <div class="link-row"><label for="adminChartTtl">缓存(分)</label><input id="adminChartTtl" type="number" min="5" max="1440" value="60"></div>
+        <div class="link-row"><label for="adminChartLimit">每榜数量</label><input id="adminChartLimit" type="number" min="50" max="500" value="500"></div>
+        <div class="link-row"><label for="adminHistorySize">历史大小</label><input id="adminHistorySize" type="number" min="1" max="200" value="30"></div>
+        <div class="link-row"><label for="adminRepeatCooldown">重复冷却(分)</label><input id="adminRepeatCooldown" type="number" min="0" max="10080" value="120"></div>
+        <div class="link-row"><label for="adminExcludeKeywords">排除关键词</label><textarea id="adminExcludeKeywords" rows="4" placeholder="每行一个关键词"></textarea></div>
+        <div class="link-row"><label for="adminNoisyKeywords">吵闹关键词</label><textarea id="adminNoisyKeywords" rows="3" placeholder="每行一个关键词"></textarea></div>
+        <button id="adminSaveAutoPlay" class="primary-btn" type="button">保存自动播放设置</button>
+        <div id="adminAutoPlayStatus" class="status-line"></div>
+      </div>
+
+      <div class="section-subhead">播放设置</div>
+      <div class="card-box">
+        <div class="switch-row">
+          <label class="switch-line"><span>音乐自然过渡（切歌淡入淡出）</span><input type="checkbox" id="adminCrossfade"></label>
+          <label class="switch-line"><span>手机拖动进度条（默认关闭）</span><input type="checkbox" id="adminAllowSeek"></label>
+          <label class="switch-line"><span>手机切换音质（默认开启）</span><input type="checkbox" id="adminAllowQuality"></label>
+        </div>
+        <div class="link-row">
+          <label for="adminLowPower">性能模式</label>
+          <select id="adminLowPower">
+            <option value="auto">自动检测</option>
+            <option value="on">强制开启</option>
+            <option value="off">关闭</option>
+          </select>
+        </div>
+        <div class="link-row">
+          <label for="adminCrossfadeSeconds">过渡时长</label>
+          <select id="adminCrossfadeSeconds">
+            <option value="2">2 秒</option>
+            <option value="3">3 秒</option>
+            <option value="4" selected>4 秒</option>
+            <option value="5">5 秒</option>
+            <option value="6">6 秒</option>
+          </select>
+        </div>
+        <div class="link-row">
+          <label for="adminQuality">播放音质</label>
+          <select id="adminQuality">
+            <option value="128k">流畅 128k</option>
+            <option value="320k" selected>标准 320k</option>
+            <option value="flac">无损 FLAC</option>
+            <option value="flac24bit">Hi-Res 24bit</option>
+            <option value="hires">Hi-Res</option>
+            <option value="master">母带 Master</option>
+            <option value="max">自动最高</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="section-subhead">歌词设置</div>
+      <div class="card-box">
+        <div class="switch-row">
+          <label class="switch-line"><span>歌词翻译</span><input type="checkbox" id="adminLyricsTrans"></label>
+          <label class="switch-line"><span>歌词效果（扫光·发光·模糊缩放）</span><input type="checkbox" id="adminLyricsEffects"></label>
+        </div>
+        <div class="link-row lyrics-lines-row">
+          <label>歌词显示行数</label>
+          <div class="lyrics-lines-options" id="adminLyricsLines" role="radiogroup" aria-label="歌词显示行数">
+            <button type="button" data-lines="1">1行</button>
+            <button type="button" data-lines="2">2行</button>
+            <button type="button" data-lines="3">3行</button>
+            <button type="button" data-lines="4">4行</button>
+            <button type="button" data-lines="5">5行</button>
+            <button type="button" data-lines="6">6行</button>
+            <button type="button" data-lines="7">7行</button>
+            <button type="button" data-lines="8">8行</button>
+          </div>
+        </div>
+        <div class="link-row">
+          <input id="adminLyricsBg" type="text" placeholder="背景图片/视频链接（留空=默认）" autocomplete="off">
+          <button id="adminLyricsBgSave" class="go-btn" type="button">应用</button>
+        </div>
+        <button id="adminLyricsBgUpload" class="mini-btn" type="button">上传本地背景</button>
+        <input id="adminLyricsBgFile" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.mp4,.webm,.ogg,.ogv,.mov,.m4v" hidden>
+        <div class="link-row opacity-row">
+          <label for="adminLyricsBgOpacity">背景透明度</label>
+          <input id="adminLyricsBgOpacity" type="range" min="0" max="100" step="1" value="90">
+          <span id="adminLyricsBgOpacityValue">90%</span>
+        </div>
+      </div>
+
+      <div class="section-subhead">危险操作</div>
+      <div class="card-box danger-box">
+        <button id="adminClearQueue" class="danger-row" type="button">清空点歌队列</button>
+        <button id="adminBanCurrent" class="danger-row" type="button">拉黑当前播放歌曲</button>
+      </div>
+
+      <div class="section-subhead">拉黑歌曲</div>
+      <ol id="adminBannedSongs" class="queue-list"></ol>
+
+      <div class="section-subhead">用户管理</div>
+      <div class="card-box">
+        <div id="adminMembers" class="member-list"></div>
+        <div id="adminBannedUsers" class="member-list"></div>
+      </div>
+
+      <button id="adminLogout" class="mini-btn danger logout-btn" type="button">退出管理员</button>
+    </div>
+  </div>
+
+  <!-- ================= 播放音质 ================= -->
+  <div id="qualityModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="播放音质">
+    <div class="phone-panel">
+      <div class="phone-head">
+        <strong>播放音质</strong>
+        <button id="qualityModalClose" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div id="qualityOptions" class="quality-options">
+        <button type="button" data-quality="128k">流畅 128k</button>
+        <button type="button" data-quality="320k">标准 320k</button>
+        <button type="button" data-quality="flac">无损 FLAC</button>
+        <button type="button" data-quality="flac24bit">Hi-Res 24bit</button>
+        <button type="button" data-quality="hires">Hi-Res</button>
+        <button type="button" data-quality="master">母带 Master</button>
+        <button type="button" data-quality="max">自动最高</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 歌词偏移 ================= -->
+  <div id="lyricsOffsetModal" class="phone-modal hidden" role="dialog" aria-modal="true" aria-label="歌词偏移">
+    <div class="phone-panel">
+      <div class="phone-head">
+        <strong>歌词偏移</strong>
+        <button id="lyricsOffsetClose" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <p class="hint">歌词快了就点「-0.5s」，慢了就点「+0.5s」，可叠加。</p>
+      <div id="lyricsOffsetValue" class="lyrics-offset-value">当前偏移：0.0 秒</div>
+      <div class="lyrics-offset-actions">
+        <button id="lyricsOffsetMinus" type="button">-0.5s</button>
+        <button id="lyricsOffsetPlus" type="button">+0.5s</button>
+        <button id="lyricsOffsetReset" class="lyrics-offset-reset" type="button">恢复默认</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="sourceFab" class="fab" type="button" aria-label="添加音源">＋ 音源</button>
+
+  <div id="volumeControl" class="volume-control" title="音量">
+    <div id="volumePanel" class="volume-panel hidden">
+      <span id="volumeValue" class="volume-value">100</span>
+      <input id="volumeSlider" type="range" orient="vertical" min="0" max="100" value="50" aria-label="音量">
+    </div>
+    <button id="volumeToggle" class="volume-toggle" type="button" aria-label="音量">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M4 9.2v5.6a1 1 0 0 0 1 1h3.2L13 20.4a1 1 0 0 0 1.7-.7V4.3A1 1 0 0 0 13 3.6L8.2 8.2H5a1 1 0 0 0-1 1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M16.2 8.2a5 5 0 0 1 0 7.6M18.6 5.6a9 9 0 0 1 0 12.8"/></svg>
+    </button>
+  </div>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/index.js?v=20261101a"></script>
+</body>
+</html>

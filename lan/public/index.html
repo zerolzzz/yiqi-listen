@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#08070A">
+  <title>一起听 · 局域网点歌房</title>
+  <link rel="icon" type="image/png" href="/yiqi-icon.png?v=20261127-r39">
+  <link rel="stylesheet" href="/theme.css?v=20261101-monet1">
+  <link rel="stylesheet" href="/styles.css?v=20261127-n54">
+</head>
+<body>
+  <audio id="audio" autoplay></audio>
+
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-icon" aria-hidden="true"><img class="brand-logo" src="/cinema-assets/logo-mark-paper.svg?v=20261128-r43" alt=""></span>
+      <span class="brand-title">一起听</span>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <span class="brand-room" id="roomName">局域网点歌房</span>
+    </a>
+    <nav class="topbar-status" id="topbarStatus" aria-label="房间状态">
+      <span class="ts-room"><i class="ts-dot" aria-hidden="true"></i><b id="tsOnline">0</b><span>人在线</span><span class="ts-mid" aria-hidden="true">·</span><b id="tsQueue">0</b><span>首待播</span></span>
+      <span class="ts-sep" aria-hidden="true"></span>
+      <span class="ts-now"><span class="ts-eq" aria-hidden="true"><i></i><i></i><i></i></span><span class="ts-label">正在播放</span><b id="tsNow">等待点歌</b></span>
+      <span class="ts-sep ts-sep-source" aria-hidden="true"></span>
+      <span class="ts-item ts-source"><span class="ts-label">音源</span><b id="tsSource">—</b></span>
+    </nav>
+    <div class="identity">
+      <span id="hostBadge" class="badge hidden">播放主机</span>
+      <span id="roleBadge" class="badge hidden">管理员</span>
+      <button id="identityButton">IP 地址</button>
+      <button id="themeToggle" class="theme-toggle" type="button" title="切换明暗主题" aria-label="切换明暗主题"><svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M18.5 5.5l-1.4 1.4M6.9 17.1l-1.4 1.4"/></svg><svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.4 14.2A8.4 8.4 0 0 1 9.8 3.6a8.4 8.4 0 1 0 10.6 10.6z"/></svg></button>
+      <button id="tvScreenButton" class="tv-entry" type="button" title="打开 TV 大屏（完整版式：封面、歌词、进度、下一首）"><span class="tv-lbl-long">TV 大屏</span><span class="tv-lbl-short" aria-hidden="true">TV</span></button>
+      <button id="tvModeButton" class="tv-entry" type="button" title="打开歌词模式（只显示封面、歌名、歌手与歌词）"><span class="tv-lbl-long">歌词模式</span><span class="tv-lbl-short" aria-hidden="true">歌词</span></button>
+      <button id="adminButton" class="admin-entry">管理员登录</button>
+    </div>
+  </header>
+
+  <nav class="chipbar" aria-label="功能板块">
+    <button class="active" data-tab="music">音乐搜索</button>
+    <button data-tab="bilibili">bilibili</button>
+    <button data-tab="personal">我的歌单</button>
+    <span class="chip-sep" aria-hidden="true"></span>
+    <span class="chipbar-platforms" id="platforms">
+      <button class="active" data-platform="all">全部</button>
+      <button data-platform="tx">QQ音乐</button>
+      <button data-platform="wy">网易云</button>
+      <button data-platform="kw">酷我</button>
+      <button data-platform="kg">酷狗</button>
+      <button data-platform="mg">咪咕</button>
+    </span>
+  </nav>
+
+  <main class="n-layout">
+    <div class="n-main">
+      <!-- ★ 欢迎横幅：文案可在管理台自定义 -->
+      <section class="welcome" id="welcomeBanner">
+        <div class="welcome-txt">
+          <h2 id="welcomeTitle">欢迎来到客厅<br>拿起手机<em>点首歌</em></h2>
+          <p id="welcomeSubtitle">手机扫右侧二维码，或直接输入下方地址。</p>
+          <div class="welcome-addr">
+            <span class="dot" aria-hidden="true"></span>
+            <strong id="lanAddress"></strong>
+            <button id="copyAddress" type="button">复制</button>
+            <button id="showQr" type="button">二维码</button>
+          </div>
+        </div>
+        <div class="welcome-qr-wrap">
+          <img class="welcome-qr" id="welcomeQrImage" src="/api/connect-qr.svg" alt="扫码点歌二维码">
+          <small class="welcome-hint">扫码进入点歌页</small>
+          <button id="welcomeQrEnlarge" class="welcome-qr-enlarge" type="button">⤢ 放大二维码</button>
+        </div>
+      </section>
+
+      <!-- 正在播放：封面 | 曲名 | 歌词 | 控制 -->
+      <section class="np-hero" id="npHero">
+        <div class="np-id">
+          <div class="np-cover-wrap">
+            <div class="np-cover" id="currentCover"><span>♪</span></div>
+            <button id="banCurrentSong" class="np-cover-ban admin-only hidden" type="button" title="不喜欢这首：拉黑并切歌" aria-label="不喜欢这首（拉黑并切歌）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M6.3 6.3l11.4 11.4"/></svg></button>
+          </div>
+          <div class="np-meta">
+            <strong class="np-t" id="currentTitle">房间里还没有歌</strong>
+            <span class="np-a" id="currentArtist">在下面搜一首，加入点歌队列</span>
+            <span class="np-from" id="currentSource">等待点歌</span>
+          </div>
+        </div>
+        <div class="np-lyrics" id="lyricPeek" aria-live="polite">
+          <div class="demo-stack"><span class="np-lyric-empty">等待点歌</span></div>
+        </div>
+        <div class="np-right">
+          <div class="np-track" id="seekTrack" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1">
+            <span id="progress"></span>
+            <i class="np-thumb hidden" id="seekThumb" aria-hidden="true"></i>
+          </div>
+          <div class="np-times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div>
+          <div class="np-btns">
+            <div class="grp-l">
+              <button id="replayButton" class="np-btn" type="button" title="重播当前歌曲" aria-label="重播当前歌曲"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.3h-4.3"/></svg></button>
+              <button id="playModeButton" class="np-btn" type="button" data-mode="order" aria-pressed="false" title="播放模式：顺序播放" aria-label="切换播放模式"><svg viewBox="0 0 24 24" id="modeIcon" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h13M4 12h13M4 17h9"/></svg></button>
+            </div>
+            <button id="hostPlay" class="np-btn play host-only hidden" type="button" aria-label="播放或暂停">♪</button>
+            <div class="grp-r">
+              <button id="skipButton" class="np-btn" type="button" title="切歌" aria-label="切歌"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.4v13.2l8.4-6.6z" fill="currentColor"/><rect x="16.6" y="5.4" width="2.2" height="13.2" rx="1.1" fill="currentColor"/></svg></button>
+              <button id="volumeButton" class="np-btn" type="button" title="主机音量" aria-label="调节播放主机音量" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9.5h3l4.5-3.4v11.8L8 14.5H5z" fill="currentColor"/><path d="M16 9.2a4 4 0 0 1 0 5.6"/><path d="M18.6 6.8a7.4 7.4 0 0 1 0 10.4"/></svg></button>
+              <button id="favoriteButton" class="np-btn" type="button" title="红心收藏" aria-pressed="false" aria-label="红心收藏"><svg class="ic-heart" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3 4.9 13.2a4.7 4.7 0 0 1 0-6.6 4.6 4.6 0 0 1 6.5 0l.6.6.6-.6a4.6 4.6 0 0 1 6.5 0 4.7 4.7 0 0 1 0 6.6z"/></svg></button>
+            </div>
+            <div class="np-vol hidden" id="volPop" role="group" aria-label="主机音量">
+              <div class="np-vol-head"><span>主机音量</span><b id="volValue">80%</b></div>
+              <input type="range" id="volRange" min="0" max="100" step="1" value="80" aria-label="播放主机音量">
+              <i class="np-vol-note">调的是播放主机的音量，不是你手机的音量</i>
+            </div>
+          </div>
+        </div>
+      </section>
+      <p class="np-hint" id="playbackHint">歌曲将在主机扬声器播放</p>
+      <button id="banCurrentUser" class="real-admin-only hidden np-ban-user">拉黑点播用户</button>
+
+      <section class="tab-panel active" data-panel="music">
+        <h2 class="sec-title">搜索结果</h2>
+        <form class="n-search" id="musicSearchForm">
+          <input id="musicQuery" placeholder="输入歌曲、歌手或专辑" autocomplete="off">
+          <button type="submit">搜索音乐</button>
+        </form>
+        <div id="musicResults" class="results empty-state empty-search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.4"></circle>
+            <path d="M15.8 15.8 20 20"></path>
+          </svg>
+          <strong>输入关键词开始搜索</strong>
+          <span>QQ音乐、网易云、酷我、酷狗、咪咕，搜到即可点播</span>
+        </div>
+      </section>
+
+      <section class="tab-panel" data-panel="bilibili">
+        <h2 class="sec-title">bilibili 音频点播</h2>
+        <p class="sec-sub">点歌后由主机自动播放音频，不加载视频画面</p>
+        <form class="n-search" id="biliSearchForm">
+          <input id="biliQuery" placeholder="输入视频标题、UP主或关键词" autocomplete="off">
+          <button type="submit">搜索 bilibili</button>
+        </form>
+        <div id="biliResults" class="results video-results empty-state">输入关键词搜索B站内容</div>
+      </section>
+
+      <section class="tab-panel" data-panel="personal">
+        <div class="sec-head-row">
+          <h2 class="sec-title">我的私人歌单</h2>
+          <div class="playlist-actions">
+            <input id="playlistFile" type="file" accept=".json,application/json" multiple>
+            <input id="localMusicFiles" type="file" accept="audio/*,.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.webm" multiple>
+            <button id="importPlaylist" class="outline">导入平台/LX歌单</button>
+            <button id="importLocalMusic" class="outline">导入本地音乐</button>
+            <button id="newPlaylist" class="outline">新建歌单</button>
+            <button id="playPlaylist" class="outline primary-soft">全部点播</button>
+            <button id="shufflePlaylist" class="outline primary-soft">随机播放</button>
+            <button id="clearPlaylist" class="outline danger-text">清空当前</button>
+            <button id="deletePlaylist" class="outline danger-text">删除歌单</button>
+          </div>
+        </div>
+        <p class="sec-sub">红心收藏与歌单都只保存在当前电脑，不会同步或共享</p>
+        <div class="playlist-status"><div id="playlistTabs" class="playlist-tabs"></div><strong id="playlistLimit">0 / 200</strong></div>
+        <div class="playlist-import-tools">
+          <form id="playlistLinkForm" class="playlist-link-import">
+            <input id="playlistLink" type="text" placeholder="粘贴网易云、QQ、酷我、酷狗、咪咕或 B站公开列表分享链接" autocomplete="off">
+            <button id="importPlaylistLink">识别并导入</button>
+          </form>
+          <small id="playlistImportStatus" class="playlist-import-status" aria-live="polite"></small>
+        </div>
+        <p class="playlist-help">支持公开歌单分享文字或链接、平台 LX 导出的 JSON，也可以上传主机可播放的本地音频；新版酷狗或私密歌单受平台限制时请改用 JSON。</p>
+        <div id="personalPlaylist" class="results empty-state">还没有收藏歌单</div>
+      </section>
+
+      <section class="tab-panel admin-card" data-panel="admin">
+        <div id="adminLogin">
+          <div class="card-heading">
+            <div><span class="kicker">ADMIN</span><h2>管理员登录</h2><p>登录后可管理歌曲、用户和房间；总开关开启后普通用户也可使用多数管理功能，音源与账号除外</p></div>
+          </div>
+          <form id="adminLoginForm" class="form-stack">
+            <label>管理员账号<input id="adminUsername" autocomplete="username"></label>
+            <label>管理员密码<input id="adminPassword" type="password" autocomplete="current-password"></label>
+            <button>登录管理</button>
+          </form>
+        </div>
+        <div id="adminConsole" class="hidden">
+          <div class="card-heading">
+            <div><span class="kicker">CONTROL ROOM</span><h2>管理员控制台</h2><p>设置会实时同步到全部设备</p></div>
+            <button id="adminLogout" class="outline">退出管理</button>
+          </div>
+          <section class="skip-permission-panel user-admin-master-panel real-admin-only" aria-labelledby="userAdminTitle">
+            <div>
+              <span class="kicker">USER ADMIN ACCESS</span>
+              <h3 id="userAdminTitle">普通用户管理总开关</h3>
+              <p id="userAdminStatus">当前仅管理员可管理</p>
+            </div>
+            <label class="switch-row user-admin-switch">
+              <span>开放普通用户管理<small>音源与账号修改仍仅限管理员</small></span>
+              <input id="allowUserAdmin" type="checkbox">
+            </label>
+          </section>
+          <section class="skip-permission-panel" aria-labelledby="skipPermissionTitle">
+            <div>
+              <span class="kicker">SKIP PERMISSION</span>
+              <h3 id="skipPermissionTitle">普通用户切歌权限</h3>
+              <p id="skipPermissionStatus">当前允许普通用户切歌</p>
+            </div>
+            <div class="skip-permission-switch" role="group" aria-label="普通用户切歌权限">
+              <button id="allowSkipOn" type="button" aria-pressed="true">✅ 允许切歌</button>
+              <button id="allowSkipOff" type="button" aria-pressed="false">🔒 关闭切歌</button>
+            </div>
+          </section>
+          <section class="skip-permission-panel repeat-permission-panel" aria-labelledby="repeatPermissionTitle">
+            <div>
+              <span class="kicker">REPEAT MODE</span>
+              <h3 id="repeatPermissionTitle">单曲循环功能</h3>
+              <p id="repeatPermissionStatus">当前允许使用单曲循环</p>
+            </div>
+            <div class="skip-permission-switch" role="group" aria-label="单曲循环功能权限">
+              <button id="allowRepeatOn" type="button" aria-pressed="true">✅ 开启功能</button>
+              <button id="allowRepeatOff" type="button" aria-pressed="false">关闭功能</button>
+            </div>
+          </section>
+          <section class="skip-permission-panel seek-permission-panel" aria-labelledby="seekPermissionTitle">
+            <div>
+              <span class="kicker">SEEK BAR</span>
+              <h3 id="seekPermissionTitle">进度条拖动</h3>
+              <p id="seekPermissionStatus">当前进度条只显示，不能拖动</p>
+            </div>
+            <div class="skip-permission-switch" role="group" aria-label="进度条拖动权限">
+              <button id="allowSeekOn" type="button" aria-pressed="false">✅ 允许拖动</button>
+              <button id="allowSeekOff" type="button" aria-pressed="true">关闭拖动</button>
+            </div>
+          </section>
+          <div class="admin-grid">
+            <section class="real-admin-only">
+              <h3>房间与播放</h3>
+              <label>房间名称<input id="roomNameInput" maxlength="30"></label>
+              <label>欢迎横幅主标题<small>最多两行，直接回车换行；留空恢复默认</small><textarea id="welcomeTitleInput" rows="2" maxlength="40" placeholder="欢迎来到客厅&#10;拿起手机点首歌"></textarea></label>
+              <label>欢迎横幅副文案<small>最多 120 字</small><input id="welcomeSubtitleInput" maxlength="120" placeholder="手机扫码或输入地址即可点歌"></label>
+              <button id="saveRoomSettings">保存房间与欢迎文案</button>
+              <button id="clearQueue" class="danger-soft">清空歌曲列表</button>
+              <button id="clearChat" class="danger-soft">一键清空聊天室</button>
+            </section>
+            <section class="real-admin-only">
+              <h3>修改管理员账号</h3>
+              <label>新账号<input id="newAdminUsername"></label>
+              <label>当前密码<input id="currentAdminPassword" type="password"></label>
+              <label>新密码<input id="newAdminPassword" type="password"></label>
+              <button id="saveAdminAccount">修改账号和密码</button>
+            </section>
+            <section class="real-admin-only">
+              <h3>主机音源</h3>
+              <p class="admin-note">管理员上传后保存在主机数据库，播放主机以后会自动加载。</p>
+              <button id="sourceButton">更换 LX 音源</button>
+              <small id="adminSourceName">尚未设置共享音源</small>
+            </section>
+            <section class="shutdown-settings">
+              <h3>定时关闭主机软件</h3>
+              <p class="admin-note">从局域网控制播放主机，可使用快捷分钟或输入自定义分钟。</p>
+              <div class="shutdown-presets">
+                <button type="button" data-shutdown-minutes="15">15 分钟</button>
+                <button type="button" data-shutdown-minutes="30">30 分钟</button>
+                <button type="button" data-shutdown-minutes="60">60 分钟</button>
+                <button type="button" data-shutdown-minutes="90">90 分钟</button>
+              </div>
+              <label>自定义分钟（1–10080）<input id="shutdownCustomMinutes" type="number" min="1" max="10080" value="120"></label>
+              <button id="setCustomShutdown" type="button">设置定时关闭</button>
+              <button id="cancelAdminShutdown" type="button" class="danger-soft">取消定时关闭</button>
+              <small id="shutdownScheduleStatus">当前没有定时关闭任务</small>
+            </section>
+            <section class="autoplay-settings real-admin-only">
+              <h3>无人点歌自动播放</h3>
+              <p class="admin-note">仅影响系统自动热门歌曲，用户主动点播 DJ、Remix 或舞曲不受限制。</p>
+              <div class="autoplay-setting-grid">
+                <label class="switch-row">
+                  <span>自动播放<small>队列为空时随机播放热门歌曲</small></span>
+                  <input id="autoPlayEnabled" type="checkbox" checked>
+                </label>
+                <label class="switch-row">
+                  <span>过滤 DJ / Remix<small>仅过滤系统自动播放候选</small></span>
+                  <input id="excludeDjInAutoPlay" type="checkbox" checked>
+                </label>
+                <label class="switch-row">
+                  <span>过滤吵闹歌曲<small>自动避开重金属、蹦迪、高燃等内容</small></span>
+                  <input id="excludeNoisyInAutoPlay" type="checkbox" checked>
+                </label>
+                <label class="switch-row">
+                  <span>优先中文歌曲<small>降低英文与其他外语歌曲出现概率</small></span>
+                  <input id="preferChineseInAutoPlay" type="checkbox" checked>
+                </label>
+                <label>外语歌曲权重<input id="foreignLanguageWeight" type="number" min="0.01" max="1" step="0.01" value="0.15"></label>
+                <label>最近不可重复数量<input id="recentHistorySize" type="number" min="1" max="200" value="30"></label>
+                <label>重复冷却时间（分钟）<input id="repeatCooldownMinutes" type="number" min="0" max="10080" value="120"></label>
+                <label>历史记录最大数量<input id="historyMaxSize" type="number" min="50" max="500" value="200"></label>
+                <label>榜单刷新间隔（分钟）<input id="chartRefreshIntervalMinutes" type="number" min="5" max="1440" value="60"></label>
+                <label>榜单缓存有效期（分钟）<input id="chartCacheTtlMinutes" type="number" min="5" max="1440" value="60"></label>
+                <label>每个榜单获取数量<input id="chartFetchLimit" type="number" min="50" max="200" value="200"></label>
+                <label class="switch-row"><span>启用新歌榜<small>与热歌榜合并去重</small></span><input id="enableNewSongChart" type="checkbox" checked></label>
+                <label class="switch-row"><span>启用飙升榜<small>接口失败时自动忽略</small></span><input id="enableRisingChart" type="checkbox" checked></label>
+                <label class="switch-row"><span>优先本轮未播放<small>完成一轮后再开始重放</small></span><input id="preferUnplayedInCurrentRound" type="checkbox" checked></label>
+                <label>新上榜探索概率<input id="newSongExploreProbability" type="number" min="0" max="1" step="0.05" value="0.3"></label>
+                <label>本轮未播放概率<input id="unplayedSongProbability" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+                <label>其他热门概率<input id="otherSongProbability" type="number" min="0" max="1" step="0.05" value="0.2"></label>
+                <label>热歌榜权重<input id="hotChartWeight" type="number" min="0" max="10" step="0.05" value="0.5"></label>
+                <label>新歌榜权重<input id="newChartWeight" type="number" min="0" max="10" step="0.05" value="0.25"></label>
+                <label>飙升榜权重<input id="risingChartWeight" type="number" min="0" max="10" step="0.25" value="0.25"></label>
+                <label>QQ音乐权重<input id="txPlatformWeight" type="number" min="0" max="10" step="0.1" value="1"></label>
+                <label>网易云权重<input id="wyPlatformWeight" type="number" min="0" max="10" step="0.1" value="1"></label>
+                <label>酷我权重<input id="kwPlatformWeight" type="number" min="0" max="10" step="0.1" value="1"></label>
+                <label>酷狗权重<input id="kgPlatformWeight" type="number" min="0" max="10" step="0.1" value="1"></label>
+              </div>
+              <label>自动播放排除关键词<textarea id="autoPlayExcludeKeywords" rows="5" placeholder="每行一个关键词"></textarea></label>
+              <label>吵闹歌曲排除关键词<textarea id="autoPlayNoisyKeywords" rows="4" placeholder="每行一个关键词"></textarea></label>
+              <button id="saveAutoPlaySettings">保存自动播放设置</button>
+              <small id="autoPlayHistoryStatus">最近播放历史将在播放成功后自动记录</small>
+              <small id="chartRefreshStatus">榜单将在软件启动后自动刷新</small>
+            </section>
+          </div>
+          <div class="blacklist-grid real-admin-only">
+            <section><h3>用户黑名单</h3><div id="userBlacklist" class="blacklist empty-state">没有被拉黑的用户</div></section>
+            <section><h3>音乐黑名单</h3><div id="songBlacklist" class="blacklist empty-state">没有被拉黑的音乐</div></section>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 右面板：队列 + 迷你条 -->
+    <aside class="n-side">
+      <section class="side-card queue-card">
+        <div class="q-head">
+          <b>共享点歌队列</b>
+          <span><b id="queueCount">0</b> 首待播 · <span id="skipState">允许切歌</span></span>
+        </div>
+        <div class="q-foot"><button id="welcomeFold" type="button">收起欢迎横幅 ▾</button></div>
+        <div id="queueList" class="queue-list empty-state">还没有人点歌</div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="chatFloat" class="chat-float">
+    <button id="chatToggle" class="chat-float-toggle" type="button" aria-expanded="false" aria-controls="chatPanel">聊天室</button>
+    <aside id="chatPanel" class="inline-chat chat-float-panel" aria-label="聊天室">
+      <div class="card-heading">
+        <div><span class="kicker">ROOM CHAT</span><h2>聊天室</h2><p><span id="chatOnline">0</span> 人在线</p></div>
+        <div class="chat-head-actions">
+          <span class="status-pill"><span id="onlineCount">0</span> 在线</span>
+          <button id="clearChatPanel" class="real-admin-only hidden outline chat-clear-button" type="button" title="清空聊天消息、图片和文件">一键清空</button>
+          <button id="chatClose" class="chat-close" type="button" aria-label="关闭聊天室">×</button>
+        </div>
+      </div>
+      <div id="memberList" class="member-list"></div>
+      <div id="chatList" class="chat-list"></div>
+      <div id="emojiPicker" class="emoji-picker hidden" aria-label="选择表情">
+        <button type="button" data-emoji="😀">😀</button><button type="button" data-emoji="😂">😂</button><button type="button" data-emoji="🥰">🥰</button><button type="button" data-emoji="😍">😍</button><button type="button" data-emoji="😎">😎</button><button type="button" data-emoji="🤔">🤔</button><button type="button" data-emoji="😭">😭</button><button type="button" data-emoji="😡">😡</button><button type="button" data-emoji="👍">👍</button><button type="button" data-emoji="👏">👏</button><button type="button" data-emoji="🎉">🎉</button><button type="button" data-emoji="❤️">❤️</button><button type="button" data-emoji="🎵">🎵</button><button type="button" data-emoji="🔥">🔥</button><button type="button" data-emoji="🍻">🍻</button><button type="button" data-emoji="🫶">🫶</button>
+      </div>
+      <div class="chat-tools">
+        <button id="emojiButton" type="button" title="选择表情">😊 表情</button>
+        <button id="chatImageButton" type="button" title="发送图片">🖼 图片</button>
+        <button id="chatFileButton" type="button" title="发送文件">📎 文件</button>
+        <span id="chatUploadStatus" aria-live="polite"></span>
+        <input id="chatImageInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
+        <input id="chatFileInput" type="file">
+      </div>
+      <form id="chatForm" class="chat-compose">
+        <input id="chatInput" maxlength="500" placeholder="进入后可以聊天">
+        <button>发送</button>
+      </form>
+    </aside>
+  </div>
+
+  <div id="joinModal" class="modal">
+    <section>
+      <button class="modal-close" id="closeJoin" type="button" aria-label="关闭加入窗口" onclick="document.getElementById('joinModal').classList.add('hidden')">×</button>
+      <span class="modal-icon">♪</span>
+      <h2>加入局域网点歌房</h2>
+      <p>进入房间后将直接显示你的 IP 地址</p>
+      <form id="joinForm" class="form-stack">
+        <small id="joinStatus" class="join-status" aria-live="polite">正在进入房间…</small>
+        <button id="joinSubmit" type="submit" autofocus>进入房间</button>
+      </form>
+      <div class="join-admin-divider"><span>管理员</span></div>
+      <button id="joinAdminLogin" type="button" class="join-admin-entry">用管理员密码登录</button>
+    </section>
+  </div>
+
+  <div id="sourceModal" class="modal hidden">
+    <section>
+      <button class="modal-close" id="closeSource">×</button>
+      <span class="modal-icon">JS</span>
+      <h2>房间共享音源</h2>
+      <p>只有管理员可以更换。上传一次后保存到主机，下次启动自动恢复。</p>
+      <input id="sourceFile" type="file" accept=".js,text/javascript">
+      <button id="pickSource" class="wide-button">选择 LX 音源文件</button>
+      <small id="sourceStatus">尚未导入音源</small>
+    </section>
+  </div>
+
+  <div id="qrModal" class="modal hidden">
+    <section class="qr-card">
+      <button class="modal-close" id="closeQr" type="button" aria-label="关闭二维码">×</button>
+      <span class="modal-icon">▦</span>
+      <h2>手机扫码加入点歌房</h2>
+      <p>手机需要与播放主机连接同一个局域网或 Wi-Fi。</p>
+      <img id="lanQrImage" class="lan-qr-image" src="/api/connect-qr.svg" alt="局域网连接二维码">
+      <strong id="qrAddress"></strong>
+      <button id="copyQrAddress" class="wide-button" type="button">复制连接地址</button>
+    </section>
+  </div>
+
+  <!-- 控制室里嵌浮层：在同一个文档里打开管理界面，播放中的 <audio> 不会被销毁。
+       桌面版是 WebView2 单窗口，也没有「新标签页」可用，所以只能用浮层而不是跳转。 -->
+  <div id="adminOverlay" class="admin-overlay hidden" role="dialog" aria-modal="true" aria-label="管理员控制室">
+    <iframe id="adminFrame" title="管理员控制室" src="about:blank"></iframe>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- 通用确认弹窗：确认 / 取消，替代原生 confirm 和两步按钮 -->
+  <div id="uiConfirmMask" class="ui-confirm-mask hidden" role="dialog" aria-modal="true">
+    <div class="ui-confirm">
+      <h3 id="uiConfirmTitle">确认操作</h3>
+      <p id="uiConfirmMsg"></p>
+      <div class="ui-confirm-btns">
+        <button id="uiConfirmCancel" type="button">取消</button>
+        <button id="uiConfirmOk" type="button" class="danger">确认</button>
+      </div>
+    </div>
+  </div>
+  <!-- 管理员登录弹窗：点「管理员登录」先在这里输账号密码，
+       错了就进不去，对了才打开控制室；整个过程不刷新页面，不影响播放 -->
+  <div id="adminLoginMask" class="ui-confirm-mask hidden" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
+    <form class="ui-confirm admin-login" id="adminLoginModalForm">
+      <h3 id="adminLoginTitle">管理员登录</h3>
+      <p class="admin-login-sub">登录成功后会打开控制室，输错密码不会进入，也不影响正在播放的歌。</p>
+      <label class="admin-login-field">
+        <span>账号</span>
+        <input id="adminLoginUser" type="text" autocomplete="username" placeholder="admin">
+      </label>
+      <label class="admin-login-field">
+        <span>密码</span>
+        <input id="adminLoginPass" type="password" autocomplete="current-password" placeholder="输入密码">
+      </label>
+      <div id="adminLoginStatus" class="admin-login-status" role="status" aria-live="polite"></div>
+      <div class="ui-confirm-btns">
+        <button id="adminLoginCancel" type="button">取消</button>
+        <button id="adminLoginSubmit" type="submit" class="danger">登录</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="/lyrics.js?v=20261122-l6"></script>
+  <script type="module" src="/app.js?v=20261127-l23"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#08070A</color>
+    <color name="panel">#141D24</color>
+    <color name="text_primary">#F2F7FA</color>
+    <color name="text_secondary">#93A4B1</color>
+    <color name="accent">#FA2D55</color>
+    <color name="accent_soft">#FF5C7A</color>
+    <color name="button_bg">#22303B</color>
+    <color name="input_bg">#10171D</color>
+    <color name="white">#FFFFFF</color>
+</resources>

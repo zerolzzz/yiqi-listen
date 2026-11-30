@@ -1,0 +1,287 @@
+/* =========================================================================
+   一起听 · 控制室（手机 / 桌面）
+   视觉语言与 TV 端 tv-host.css、手机端 index.css 完全一致：
+   近黑底 + 白色 alpha 叠加构成层级 + Apple Music 红单一强调色。
+   旧的紫/蓝/薄荷/金 四色 + 衬线标题已全部移除。
+   class 名一个没改，admin.js 不需要动。
+   ========================================================================= */
+:root {
+  --bg: #08070A;
+  --surface: #17151B;
+  --card: rgba(255, 255, 255, .055);
+  --card-2: rgba(255, 255, 255, .09);
+  --text: #FFFFFF;
+  --text-2: rgba(255, 255, 255, .64);
+  --text-3: rgba(255, 255, 255, .42);
+  --line: rgba(255, 255, 255, .09);
+  --line-2: rgba(255, 255, 255, .16);
+
+  --accent: #FA2D55;
+  --accent-2: #FF5C7A;
+  --grad: linear-gradient(100deg, #FA2D55, #FF5C7A);
+  --grad-soft: linear-gradient(100deg, rgba(250, 45, 85, .22), rgba(255, 92, 122, .12));
+  --danger: #FF453A;
+  --ok: #21C97C;
+
+  --radius: 18px;
+  --radius-lg: 22px;
+  --shadow: 0 24px 56px -26px rgba(0, 0, 0, .85);
+
+  /* 兼容老代码里还在引用的变量名 */
+  --purple: #FA2D55;
+  --blue: #FF5C7A;
+  --mint: #21C97C;
+  --gold: #FF7A93;
+
+  --ease-out: cubic-bezier(.2, .06, 0, 1);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  font-family: var(--font-ui, "Yiqi Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(760px 520px at 6% 0%, rgba(250, 45, 85, .16), transparent 66%),
+    radial-gradient(680px 460px at 98% 6%, rgba(255, 92, 122, .10), transparent 68%),
+    var(--bg);
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; }
+.hidden { display: none !important; }
+
+/* 中文字距必须为 0；负字距只给拉丁字母/数字 */
+:where(h1, h2, h3, strong, .nav-item, .pill) { letter-spacing: 0; }
+
+/* ---------------- 登录 ---------------- */
+.login-view { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.login-card {
+  width: min(392px, 100%);
+  padding: 36px 30px 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgba(34, 30, 38, .96), rgba(18, 16, 22, .98));
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, .08);
+  text-align: center;
+}
+.login-logo {
+  width: 64px; height: 64px; margin: 0 auto 16px;
+  display: grid; place-items: center;
+  border-radius: 19px;
+  color: #fff;
+  background: var(--grad);
+  box-shadow: 0 14px 30px -8px rgba(250, 45, 85, .55), inset 0 1px 0 rgba(255, 255, 255, .30);
+}
+.login-card h1 { margin: 0; font-size: 26px; font-weight: 650; }
+.login-card p { margin: 7px 0 24px; color: var(--text-3); font-size: 12.5px; }
+
+.form-stack { display: grid; gap: 10px; }
+.form-stack input, .link-row input, .link-row textarea, .link-row select {
+  width: 100%; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 13px;
+  color: var(--text); background: rgba(255, 255, 255, .055);
+  outline: 0;
+  transition: border-color .2s, background .2s;
+}
+.form-stack input::placeholder, .link-row input::placeholder, .link-row textarea::placeholder { color: var(--text-3); }
+.form-stack input:focus, .link-row input:focus, .link-row textarea:focus, .link-row select:focus {
+  border-color: rgba(250, 45, 85, .55);
+  background: rgba(255, 255, 255, .08);
+}
+.primary-btn {
+  height: 46px; border-radius: 14px;
+  color: #fff; background: var(--grad);
+  box-shadow: 0 16px 34px -14px rgba(250, 45, 85, .75), inset 0 1px 0 rgba(255, 255, 255, .22);
+  font-weight: 600; font-size: 15px;
+  transition: transform .2s var(--ease-out), box-shadow .2s;
+}
+.primary-btn:hover { transform: translateY(-1px); box-shadow: 0 20px 40px -14px rgba(250, 45, 85, .85); }
+.primary-btn:active { transform: scale(.985); }
+.status-line { min-height: 18px; color: var(--text-3); font-size: 12px; text-align: left; }
+
+/* ---------------- 主界面 ---------------- */
+/* align-content:start 很重要：min-height:100vh 下默认 stretch 会把多余高度
+   摊给 auto 行，手机端导航条下面就会多出一大块空白 */
+.app-view { display: grid; grid-template-columns: 236px 1fr; align-content: start; min-height: 100vh; }
+
+.side-nav {
+  display: flex; flex-direction: column;
+  padding: 18px 12px;
+  border-right: 1px solid var(--line);
+  background: rgba(12, 10, 16, .72);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+}
+.side-brand { display: flex; align-items: center; gap: 11px; padding: 4px 8px 20px; }
+.side-logo {
+  width: 44px; height: 44px; display: grid; place-items: center;
+  border-radius: 14px; color: #fff;
+  background: var(--grad);
+  box-shadow: 0 10px 22px -8px rgba(250, 45, 85, .6), inset 0 1px 0 rgba(255, 255, 255, .26);
+}
+.side-brand strong { display: block; font-size: 16px; font-weight: 650; white-space: nowrap; }
+.side-brand small {
+  display: block; margin-top: 3px; color: var(--text-3);
+  font-size: 9px; letter-spacing: .10em; white-space: nowrap;
+}
+
+.side-nav nav { display: grid; gap: 3px; }
+.nav-item {
+  height: 42px; padding: 0 14px; text-align: left;
+  border-radius: 12px; color: var(--text-2); background: transparent;
+  font-weight: 550; font-size: 14px;
+  transition: color .18s, background .18s;
+}
+.nav-item:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+.nav-item.active {
+  color: #fff;
+  background: var(--grad-soft);
+  box-shadow: inset 0 0 0 1px rgba(250, 45, 85, .30);
+}
+.side-foot { margin-top: auto; display: grid; gap: 6px; }
+.ghost-btn {
+  height: 40px; border-radius: 12px; color: var(--text-2);
+  background: rgba(255, 255, 255, .05); border: 1px solid var(--line);
+  font-size: 13.5px; font-weight: 550;
+  transition: color .18s, background .18s, border-color .18s;
+}
+.ghost-btn:hover { color: var(--text); background: rgba(255, 255, 255, .08); border-color: var(--line-2); }
+
+.admin-main { padding: 26px 30px 44px; }
+.admin-topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.kicker { color: var(--accent); font-size: 11px; font-weight: 700; }
+.admin-topbar h1 { margin: 6px 0 0; font-size: 27px; font-weight: 700; }
+.room-status { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.pill {
+  padding: 8px 13px; border: 1px solid var(--line); border-radius: 999px;
+  color: var(--text-2); background: rgba(255, 255, 255, .05);
+  font-size: 12px; font-weight: 550;
+}
+.pill.accent { color: var(--accent); border-color: rgba(250, 45, 85, .30); background: rgba(250, 45, 85, .10); }
+
+.panel { display: none; }
+.panel.active { display: block; }
+.card {
+  max-width: 780px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .022));
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+.card-head h2 { margin: 0 0 5px; font-size: 19px; font-weight: 650; }
+.card-head p { margin: 0 0 18px; color: var(--text-3); font-size: 12.5px; line-height: 1.55; }
+.section-subhead {
+  margin: 22px 0 10px; color: var(--text-3);
+  font-size: 11.5px; font-weight: 600;
+  padding-top: 16px; border-top: 1px solid var(--line);
+}
+.switch-row { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 12px 0; }
+.switch-row label { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13.5px; cursor: pointer; }
+.switch-row input { accent-color: var(--accent); width: 18px; height: 18px; }
+.link-row { display: flex; align-items: center; gap: 10px; margin: 11px 0; }
+.link-row label { flex: 0 0 auto; min-width: 118px; color: var(--text-2); font-size: 13px; }
+.link-row input, .link-row textarea, .link-row select { flex: 1; }
+.link-row textarea { resize: vertical; }
+.link-row button {
+  padding: 0 18px; height: 42px; border-radius: 13px;
+  color: #fff; background: var(--grad); font-weight: 600; font-size: 13.5px;
+  box-shadow: 0 12px 26px -14px rgba(250, 45, 85, .8);
+}
+.weight-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+.lyrics-lines-options { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.lyrics-lines-options button {
+  height: 36px; padding: 0 13px; border-radius: 11px;
+  color: var(--text-2); background: rgba(255, 255, 255, .05);
+  border: 1px solid var(--line); font-weight: 600; font-size: 13px;
+  transition: color .18s, background .18s, border-color .18s;
+}
+.lyrics-lines-options button.active {
+  color: #fff; background: var(--grad); border-color: transparent;
+  box-shadow: 0 10px 22px -12px rgba(250, 45, 85, .8);
+}
+.opacity-row input[type="range"] { accent-color: var(--accent); }
+.mini-btn {
+  height: 40px; padding: 0 16px; margin-top: 12px; border-radius: 12px;
+  color: var(--text); background: rgba(255, 255, 255, .07);
+  border: 1px solid var(--line); font-weight: 600; font-size: 13.5px;
+  transition: background .18s, border-color .18s;
+}
+.mini-btn:hover { background: rgba(255, 255, 255, .10); border-color: var(--line-2); }
+.mini-btn.danger {
+  color: #FF8A82; border-color: rgba(255, 69, 58, .32); background: rgba(255, 69, 58, .12);
+}
+.mini-btn.danger:hover { background: rgba(255, 69, 58, .18); }
+
+.source-current {
+  padding: 12px 14px; margin-bottom: 12px;
+  border: 1px solid var(--line); border-radius: 13px;
+  color: var(--text-2); font-size: 12.5px; line-height: 1.5;
+  background: rgba(255, 255, 255, .04);
+}
+.source-code { min-height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 26px; z-index: 60;
+  max-width: min(430px, calc(100vw - 32px));
+  padding: 13px 20px; transform: translateX(-50%);
+  border-radius: 999px; color: #fff;
+  background: rgba(30, 26, 34, .96);
+  border: 1px solid rgba(255, 255, 255, .10);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  font-size: 13px;
+}
+.modal-mask {
+  position: fixed; inset: 0; z-index: 70;
+  display: grid; place-items: center;
+  background: rgba(4, 3, 6, .68);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+.confirm-box {
+  width: min(380px, calc(100vw - 40px));
+  padding: 26px;
+  border: 1px solid rgba(255, 255, 255, .11);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgba(34, 30, 40, .97), rgba(18, 16, 22, .98));
+  box-shadow: 0 46px 100px -30px rgba(0, 0, 0, .95), inset 0 1px 0 rgba(255, 255, 255, .10);
+}
+.confirm-box h3 { margin: 0 0 9px; font-size: 19px; font-weight: 650; }
+.confirm-box p { margin: 0 0 22px; color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.confirm-actions .ghost-btn { height: 42px; padding: 0 18px; }
+.primary-btn.danger { background: var(--danger); box-shadow: 0 12px 28px -12px rgba(255, 69, 58, .7); }
+
+/* ---------------- 窄屏（手机） ---------------- */
+@media (max-width: 760px) {
+  .app-view { grid-template-columns: 1fr; }
+  .side-nav {
+    flex-direction: row; align-items: center; flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden;
+    height: 60px; padding: 0 10px; gap: 6px;
+    border-right: 0; border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 30;
+  }
+  .side-brand { display: none; }
+  .side-nav nav { display: flex; flex: 0 0 auto; gap: 6px; }
+  .nav-item { height: 38px; padding: 0 14px; white-space: nowrap; border-radius: 999px; flex: 0 0 auto; }
+  .nav-item.active { box-shadow: none; }
+  .side-foot { margin: 0 0 0 auto; flex: 0 0 auto; display: flex; gap: 6px; }
+  .ghost-btn { height: 38px; padding: 0 14px; white-space: nowrap; border-radius: 999px; }
+  .admin-main { padding: 16px 14px 36px; }
+  .admin-topbar { flex-direction: column; align-items: flex-start; }
+  .admin-topbar h1 { font-size: 23px; }
+  .room-status { justify-content: flex-start; }
+  .card { padding: 18px; border-radius: 20px; }
+  .weight-grid { grid-template-columns: 1fr; }
+  .link-row { flex-wrap: wrap; }
+  .link-row label { min-width: 0; flex: 1 0 100%; }
+  .login-card { padding: 30px 22px 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

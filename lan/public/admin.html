@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08070A">
+  <title>控制室 · 一起听</title>
+  <link rel="stylesheet" href="/theme.css?v=20261101-monet1">
+  <link rel="stylesheet" href="/admin.css?v=20261122-a2">
+</head>
+<body class="theme-dark">
+
+<!-- ==================== 主界面 ==================== -->
+<div id="appView" class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"><img src="/cinema-assets/logo.svg?v=20261127-r39" alt=""></span>
+      <b>控制室</b>
+      <span class="room-chip"><i></i><span id="topRoomName">一起听</span></span>
+    </div>
+    <div class="stats">
+      <span class="live"><i></i><span id="topPlayState">空闲</span></span>
+      <span class="stat"><b id="topOnline">0</b><span>人在线</span></span>
+      <span class="stat"><b id="topQueue">0</b><span>首待播</span></span>
+      <span class="stat hide" id="topShutdownBox"><b id="topShutdown">0</b><span>分钟后关机</span></span>
+    </div>
+    <div class="actions">
+      <button class="icon-btn" id="themeBtn" type="button" title="切换明暗主题" aria-label="切换明暗主题">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>
+      </button>
+      <button class="ghost-btn" id="backToPlayer" type="button">返回点歌</button>
+      <button class="ghost-btn" id="logoutBtn" type="button">退出登录</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- ---------- 左：导航 ---------- -->
+    <nav class="rail" aria-label="控制室导航">
+      <div class="rail-group">
+        <span>房间</span>
+        <button class="nav on" data-p="overview" type="button">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>
+          总览<i class="cnt hide" id="navTodo">0</i>
+        </button>
+        <button class="nav" data-p="room" type="button">
+          <svg viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>
+          房间设置
+        </button>
+        <button class="nav" data-p="playback" type="button">
+          <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>
+          播放与权限
+        </button>
+      </div>
+      <div class="rail-group">
+        <span>内容</span>
+        <button class="nav" data-p="autoplay" type="button">
+          <svg viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M21 3 13 11"/><path d="M8 21H3v-5"/><path d="M3 21l8-8"/></svg>
+          自动播放
+        </button>
+        <button class="nav" data-p="lyrics" type="button">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h11M4 16h7"/></svg>
+          歌词与 TV
+        </button>
+        <button class="nav" data-p="source" type="button">
+          <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6"/><path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></svg>
+          音源库<i class="cnt hide" id="navSource">0</i>
+        </button>
+        <button class="nav" data-p="people" type="button">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M2.8 20c1-3.2 3.4-4.8 6.2-4.8s5.2 1.6 6.2 4.8"/><circle cx="17.5" cy="9.5" r="2.4"/><path d="M16 15.4c2.4.2 4.3 1.7 5.2 4.6"/></svg>
+          成员与聊天
+        </button>
+      </div>
+      <div class="rail-group">
+        <span>系统</span>
+        <button class="nav" data-p="account" type="button">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20.5c1.2-3.6 4.1-5.4 7.5-5.4s6.3 1.8 7.5 5.4"/></svg>
+          账户与安全
+        </button>
+      </div>
+      <div class="rail-foot">
+        <span id="railHost">本机</span>
+        <b id="railVersion">一起听控制室</b>
+      </div>
+    </nav>
+
+    <!-- ---------- 中：主区 ---------- -->
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <div class="kicker" id="kicker">OVERVIEW</div>
+          <h1 id="pageTitle">总览</h1>
+          <p id="pageSub">房间正在发生什么，一屏看完</p>
+        </div>
+        <span class="sync" id="syncChip"><i></i>已同步 · <span id="syncTime">--:--:--</span></span>
+      </div>
+
+      <!-- ============ 总览 ============ -->
+      <section class="panel on" data-body="overview">
+        <div class="cards">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>房间概况</h2><p>状态实时刷新，改动会同步到全部设备</p></div>
+              <span class="mode live">实时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>房间名称</b><small>显示在手机端顶部与 TV 大屏</small></div>
+              <div class="v">
+                <span class="ro" id="ovRoomName">—</span>
+                <button class="btn ghost sm" type="button" data-go="room">修改</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>定时关闭</b><small id="ovShutdownHint">未设置</small></div>
+              <div class="v">
+                <span class="ro" id="ovShutdown">关闭</span>
+                <button class="btn ghost sm hide" id="ovShutdownCancel" type="button">取消</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>现在在放</b><small>声音只从播放主机输出</small></div>
+              <div class="v"><span class="ro" id="ovNow">空闲</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>播放音源</b><small>这首歌实际由哪个音源脚本解析出播放地址</small></div>
+              <div class="v">
+                <span class="ro" id="ovPlaySource">—</span>
+                <button class="btn ghost sm" type="button" data-go="source">音源库</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>默认音源</b><small>解析失败会自动换下一个</small></div>
+              <div class="v">
+                <span class="ro" id="ovSource">未设置</span>
+                <button class="btn ghost sm" type="button" data-go="source">管理</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>需要你看一眼</h2><p>按当前状态自动列出</p></div>
+              <span class="mode" id="todoCount">0 项</span>
+            </div>
+            <div class="todo-list" id="todoList">
+              <p class="todo-empty">没有需要处理的事，房间状态正常。</p>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>接下来要播</h2><p>队列前 6 首，置顶的排在最前面</p></div>
+              <span class="mode" id="queueCount">0 首</span>
+            </div>
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead><tr><th style="width:38px">#</th><th>歌曲</th><th style="width:110px">来源</th><th style="width:110px">点播人</th><th style="width:70px">时长</th></tr></thead>
+                <tbody id="overviewQueue">
+                  <tr><td colspan="5" class="tbl-empty">队列是空的，没人点歌时主机会按自动播放规则出歌。</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 房间设置 ============ -->
+      <section class="panel" data-body="room">
+        <div class="cards">
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>房间信息</h2><p>改完点「应用更改」才会写回主机</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="row ctl-wide">
+              <div class="k"><b>房间名称</b><small>2 到 30 个字符</small></div>
+              <div class="v"><input class="inp" id="roomNameInput" data-pend="roomName" data-label="房间名称" maxlength="30"></div>
+            </div>
+            <div class="row ctl-wide">
+              <div class="k"><b>欢迎标题</b><small>没人点歌时手机端中央显示，最多两行</small></div>
+              <div class="v"><textarea class="area" id="welcomeTitleInput" data-pend="welcomeTitle" data-label="欢迎标题" rows="2" style="min-height:auto"></textarea></div>
+            </div>
+            <div class="row ctl-wide">
+              <div class="k"><b>欢迎副标题</b><small>一行说明，留空恢复默认</small></div>
+              <div class="v"><input class="inp" id="welcomeSubInput" data-pend="welcomeSubtitle" data-label="欢迎副标题" maxlength="120"></div>
+            </div>
+            <div class="row ctl-seg">
+              <div class="k"><b>定时关闭</b><small id="shutdownHint">选一个预设，或填自定义分钟数</small></div>
+              <div class="v">
+                <div class="seg" id="shutdownSeg" data-shutdown>
+                  <button data-v="0" type="button">关闭</button>
+                  <button data-v="15" type="button">15</button>
+                  <button data-v="30" type="button">30</button>
+                  <button data-v="60" type="button">60</button>
+                  <button data-v="90" type="button">90</button>
+                </div>
+                <span class="unit">分钟</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>自定义</b><small>1 到 10080 分钟，按现在时间往后推</small></div>
+              <div class="v">
+                <input class="inp num" id="shutdownCustom" type="number" min="1" max="10080" placeholder="120">
+                <button class="btn sm" id="shutdownCustomBtn" type="button">设置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 播放与权限 ============ -->
+      <section class="panel" data-body="playback">
+        <div class="cards">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>播放主机</h2><p>改动即时生效</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>随机播放热门</b><small>没人点歌时按权重从热榜挑</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAutoPlay" data-live-key="autoPlayEnabled"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>单曲循环（当前）</b><small>状态同步到全部设备，手动切歌仍进下一首</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setRepeatOne" data-live-key="repeatOne"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>进度条可拖动</b><small>关闭时只有主机能拖；TV 大屏始终只读</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowSeek" data-live-key="allowSeek"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>儿童模式</b><small>改用四个平台的热门儿歌候选池</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setChildren" data-live-key="childrenMode"><i></i></label></div>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>音质</b><small>默认超清母带；播放主机网络卡顿时会自动往下退一档，换歌回到这里选的档位</small></div>
+              <div class="v">
+                <!-- 六档用卡片网格：档名在上、英文代号在下，和主界面设置里那一排保持一致。
+                     不能再用 .seg 横排——六段窄按钮会把左列挤成 0 宽，标题只能竖着一个字一行。 -->
+                <div class="seg six" id="qualitySeg">
+                  <button data-v="master" type="button"><b>超清母带</b><i>MASTER</i></button><button data-v="atmos_plus" type="button"><b>全景增强</b><i>ATMOS_PLUS</i></button><button data-v="atmos" type="button"><b>全景环绕</b><i>ATMOS</i></button><button data-v="flac" type="button"><b>无损</b><i>FLAC</i></button><button data-v="320k" type="button"><b>超高</b><i>320K</i></button><button data-v="128k" type="button"><b>标准</b><i>128K</i></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>用户权限</h2><p><span id="peopleOnline">0</span> 人正在房间里</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>允许切歌</b><small>关闭后只有管理员能切</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowSkip" data-live-key="allowSkip"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>禁止点歌</b><small>默认关闭；开启后只有管理员和播放主机能点歌</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setBanEnqueue" data-live-key="banEnqueue"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>允许单曲循环</b><small>关闭会同时取消当前的循环状态</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowRepeatOne" data-live-key="allowRepeatOne"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>开放普通用户管理</b><small>多数管理功能对所有人开放，音源与账号除外</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowUserAdmin" data-live-key="allowUserAdmin"><i></i></label></div>
+            </div>
+            <div class="danger-zone">
+              <p>清空待播队列，正在播放的不受影响</p>
+              <button class="btn danger sm" id="clearQueueBtn" type="button">清空队列</button>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>下载与缓存</h2><p>存在播放主机的本机上，不占房间带宽</p></div>
+              <span class="mode">按主机设置</span>
+            </div>
+            <div class="cards" style="gap:0 24px">
+              <div>
+                <div class="row">
+                  <div class="k"><b>允许下载歌曲</b><small>开着时播放主机可以按音源实际提供的档位把歌存到本机</small></div>
+                  <div class="v"><label class="sw"><input type="checkbox" id="setDownloadEnabled" data-live-key="downloadEnabled"><i></i></label></div>
+                </div>
+                <div class="row ctl-wide">
+                  <div class="k"><b>下载位置</b><small>留空 = 系统「下载」文件夹；改完立刻生效</small></div>
+                  <div class="v"><input class="inp" id="setDownloadDir" data-pend="downloadDir" data-label="下载位置" type="text" spellcheck="false" placeholder="例如 D:\音乐\一起听"></div>
+                </div>
+              </div>
+              <div>
+                <div class="row">
+                  <div class="k"><b>下一首缓存</b><small>提前把下一首下到本机，换歌不再等网络；0 = 关闭</small></div>
+                  <div class="v"><input class="inp num" id="setAudioCache" data-pend="audioCacheMb" data-label="下一首缓存上限" type="number" min="0" max="8192" step="128"><span class="unit">MB</span></div>
+                </div>
+                <div class="row">
+                  <div class="k"><b>缓存占用</b><small id="audioCacheUsage">读取中…</small></div>
+                  <div class="v"><button class="btn sm" id="clearAudioCacheBtn" type="button">清空缓存</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 自动播放 ============ -->
+      <section class="panel" data-body="autoplay">
+        <div class="cards">
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>平台配比</h2><p>拖推子改权重，比例与合计实时换算；推子行程 0–2，更大的值用数字框填</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="mix" id="mixRows">
+              <div class="ch" data-ch="tx">
+                <div class="ch-top"><span class="cn">QQ音乐</span><span class="cc">TX</span></div>
+                <div class="fader" data-val="100">
+                  <div class="fader-ticks"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                  <div class="fader-track"><div class="fader-fill"></div><div class="fader-thumb"></div></div>
+                </div>
+                <input class="ch-num" type="number" min="0" max="10" step="0.1" value="1" data-pend="weightTx" data-label="QQ音乐权重">
+                <span class="cp">25%</span>
+              </div>
+              <div class="ch" data-ch="wy">
+                <div class="ch-top"><span class="cn">网易云</span><span class="cc">WY</span></div>
+                <div class="fader" data-val="100">
+                  <div class="fader-ticks"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                  <div class="fader-track"><div class="fader-fill"></div><div class="fader-thumb"></div></div>
+                </div>
+                <input class="ch-num" type="number" min="0" max="10" step="0.1" value="1" data-pend="weightWy" data-label="网易云权重">
+                <span class="cp">25%</span>
+              </div>
+              <div class="ch" data-ch="kw">
+                <div class="ch-top"><span class="cn">酷我</span><span class="cc">KW</span></div>
+                <div class="fader" data-val="100">
+                  <div class="fader-ticks"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                  <div class="fader-track"><div class="fader-fill"></div><div class="fader-thumb"></div></div>
+                </div>
+                <input class="ch-num" type="number" min="0" max="10" step="0.1" value="1" data-pend="weightKw" data-label="酷我权重">
+                <span class="cp">25%</span>
+              </div>
+              <div class="ch" data-ch="kg">
+                <div class="ch-top"><span class="cn">酷狗</span><span class="cc">KG</span></div>
+                <div class="fader" data-val="100">
+                  <div class="fader-ticks"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                  <div class="fader-track"><div class="fader-fill"></div><div class="fader-thumb"></div></div>
+                </div>
+                <input class="ch-num" type="number" min="0" max="10" step="0.1" value="1" data-pend="weightKg" data-label="酷狗权重">
+                <span class="cp">25%</span>
+              </div>
+            </div>
+            <div class="mix-foot">
+              <span>合计 <b id="mixTotal">4.0</b> · 有效平台 <b id="mixLive">4</b> 个</span>
+              <span id="mixHint">拖动推子查看占比</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>口味过滤</h2><p>用户主动点播不受影响</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>过滤 DJ / Remix</b><small>命中排除关键词直接跳过</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setExcludeDj" data-live-key="excludeDjInAutoPlay"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>过滤吵闹歌曲</b><small>串烧、喊麦、土嗨</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setExcludeNoisy" data-live-key="excludeNoisyInAutoPlay"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>优先中文歌曲</b><small>外语歌按权重降频</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setPreferChinese" data-live-key="preferChineseInAutoPlay"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>外语歌权重</b><small>0.01 到 1，表示相对中文的出现概率</small></div>
+              <div class="v">
+                <input class="inp num" id="foreignWeight" data-pend="foreignLanguageWeight" data-label="外语歌权重" type="number" step="0.01" min="0.01" max="1">
+                <span class="unit">倍</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>榜单</h2><p id="chartStatusText">榜单状态读取中…</p></div>
+              <span class="mode live">即时 / 应用</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>新歌榜</b><small>加入候选池的新歌来源</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setNewChart" data-live-key="enableNewSongChart"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>飙升榜</b><small>加入候选池的上升期歌曲</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setRisingChart" data-live-key="enableRisingChart"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>刷新间隔</b><small>5 到 1440 分钟</small></div>
+              <div class="v"><input class="inp num" id="chartRefresh" data-pend="chartRefreshIntervalMinutes" data-label="榜单刷新间隔" type="number" min="5" max="1440"><span class="unit">分</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>缓存有效期</b><small>超时后重新抓取</small></div>
+              <div class="v"><input class="inp num" id="chartTtl" data-pend="chartCacheTtlMinutes" data-label="榜单缓存有效期" type="number" min="5" max="1440"><span class="unit">分</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>每榜数量</b><small>50 到 200 首</small></div>
+              <div class="v"><input class="inp num" id="chartLimit" data-pend="chartFetchLimit" data-label="每榜数量" type="number" min="50" max="200"><span class="unit">首</span></div>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>历史与去重</h2><p>决定会不会刚放完又放</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="cards" style="gap:0 24px">
+              <div>
+                <div class="row">
+                  <div class="k"><b>避开最近播放</b><small>最近 N 首不再被自动选中</small></div>
+                  <div class="v"><input class="inp num" id="recentHistory" data-pend="recentHistorySize" data-label="避开最近播放" type="number" min="1" max="200"><span class="unit">首</span></div>
+                </div>
+                <div class="row">
+                  <div class="k"><b>历史上限</b><small>超过后按时间清理最旧的</small></div>
+                  <div class="v"><input class="inp num" id="historyMax" data-pend="historyMaxSize" data-label="历史上限" type="number" min="50" max="500"><span class="unit">首</span></div>
+                </div>
+              </div>
+              <div>
+                <div class="row">
+                  <div class="k"><b>重复冷却</b><small>同一首歌的静默期，0 表示不限制</small></div>
+                  <div class="v"><input class="inp num" id="repeatCooldown" data-pend="repeatCooldownMinutes" data-label="重复冷却" type="number" min="0" max="10080"><span class="unit">分</span></div>
+                </div>
+                <div class="row">
+                  <div class="k"><b>历史记录数</b><small>数据库里当前保存的播放历史</small></div>
+                  <div class="v"><span class="ro" id="historyCount">—</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>关键词</h2><p>每行一个，命中即不进自动播放；最多 100 个，单个不超过 40 字</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="kw-grid">
+              <div>
+                <div class="kw-label">排除关键词 <span id="kwExcludeCount"></span></div>
+                <textarea class="area" id="excludeKeywords" data-pend="autoPlayExcludeKeywords" data-label="排除关键词" rows="6" spellcheck="false"></textarea>
+              </div>
+              <div>
+                <div class="kw-label">吵闹关键词 <span id="kwNoisyCount"></span></div>
+                <textarea class="area" id="noisyKeywords" data-pend="autoPlayNoisyKeywords" data-label="吵闹关键词" rows="6" spellcheck="false"></textarea>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button class="btn ghost" id="resetKeywords" type="button">恢复默认关键词</button>
+              <button class="btn" data-apply type="button">保存设置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 歌词与 TV ============ -->
+      <section class="panel" data-body="lyrics">
+        <div class="cards">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>歌词显示</h2><p>主页固定三行，此处控制 TV 大屏</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>显示翻译歌词</b><small>合并同一时间的双语歌词</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setLyricsTrans" data-live-key="lyricsTranslationEnabled"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>歌词特效</b><small>逐字高亮与呼吸感，低配盒子建议关闭</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setLyricsEffects" data-live-key="lyricsEffectsEnabled"><i></i></label></div>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>TV 大屏行数</b><small>1 到 8 行，默认 5 行</small></div>
+              <div class="v">
+                <!-- 八段数字键横排会把左列挤到 37px，标题只能竖着排；改成整行铺开的等分网格 -->
+                <div class="seg grid8" id="lyricsLinesSeg" data-live-key="lyricsLineCount">
+                  <button data-v="1" type="button">1</button><button data-v="2" type="button">2</button><button data-v="3" type="button">3</button><button data-v="4" type="button">4</button>
+                  <button data-v="5" type="button">5</button><button data-v="6" type="button">6</button><button data-v="7" type="button">7</button><button data-v="8" type="button">8</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>歌词背景</h2><p>留空则不显示背景</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>背景图地址</b><small>图片直链，建议 1920×1080 的暗色图</small></div>
+              <div class="v"><input class="inp" id="lyricsBgUrl" data-pend="lyricsBgUrl" data-label="歌词背景图" placeholder="https://…"></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>背景不透明度</b><small>0 到 100，90 时歌词仍清晰</small></div>
+              <div class="v">
+                <input class="inp num" id="lyricsBgOpacity" data-pend="lyricsBgOpacity" data-label="背景不透明度" type="number" min="0" max="100">
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button class="btn" data-apply type="button">保存背景</button>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>网易云账号</h2><p>扫码登录后，网易来源可提供逐字歌词（YRC）</p></div>
+              <span class="mode" id="neteaseMode">未登录</span>
+            </div>
+            <div class="net-row">
+              <div class="netease-account" id="neteaseAccount">正在读取登录状态…</div>
+              <div class="net-actions">
+                <button class="btn ghost sm" id="neteaseQrBtn" type="button">扫码登录</button>
+                <button class="btn danger sm hide" id="neteaseLogoutBtn" type="button">退出登录</button>
+              </div>
+            </div>
+            <div class="netease-qr hide" id="neteaseQrBox">
+              <div id="neteaseQrImg"></div>
+              <div class="netease-qr-tip" id="neteaseQrTip">打开网易云音乐 App 扫一扫</div>
+            </div>
+            <div class="row ctl-wide">
+              <div class="k"><b>手动填 Cookie</b><small>备用方案：粘贴 MUSIC_U 的值</small></div>
+              <div class="v">
+                <input class="inp" id="neteaseCookie" type="password" placeholder="MUSIC_U">
+                <button class="btn sm" id="neteaseCookieSave" type="button">保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 音源库 ============ -->
+      <section class="panel" data-body="source">
+        <div class="cards">
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>当前播放音源</h2><p>这首歌实际用哪个音源脚本播放；默认音源失败时这里会显示顶上来的备用音源</p></div>
+              <span class="mode live" id="nowSourceMode">实时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>正在播放</b><small>曲目与点播来源平台</small></div>
+              <div class="v"><span class="ro" id="nowSrcSong">空闲</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>播放音源</b><small>音源库里的脚本名称</small></div>
+              <div class="v">
+                <span class="st ok" id="nowSrcState"><i></i>—</span>
+                <span class="ro" id="nowSrcName">—</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>解析平台 / 音质</b><small>音源脚本返回的平台与音质档位</small></div>
+              <div class="v"><span class="ro" id="nowSrcQuality">—</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>最近解析</b><small>取到播放地址的时间</small></div>
+              <div class="v"><span class="ro" id="nowSrcTime">—</span></div>
+            </div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>音源库</h2><p id="sourceSummary">正在读取音源…</p></div>
+              <span class="mode" id="sourceCount">0 个</span>
+            </div>
+            <div class="src" id="sourceList"></div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>添加音源</h2><p>选择 LX 音源文件，或直接粘贴脚本</p></div>
+              <span class="mode">导入后设为默认</span>
+            </div>
+            <div class="src-add-row pick">
+              <button class="btn ghost sm" id="sourceUploadBtn" type="button">选择音源文件…</button>
+              <span class="unit">可多选；不是 LX 音源会跳过</span>
+              <input id="sourceFile" type="file" accept=".js,text/javascript,application/javascript" multiple hidden>
+            </div>
+            <textarea class="area src-code" id="sourceCode" placeholder="粘贴 LX 音源脚本" spellcheck="false"></textarea>
+            <div class="src-add-row foot">
+              <input class="inp" id="sourceName" placeholder="音源名称">
+              <button class="btn" id="sourceSave" type="button">添加到音源库</button>
+            </div>
+            <div class="status-line" id="sourceStatus"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 成员与聊天 ============ -->
+      <section class="panel" data-body="people">
+        <div class="cards">
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>房间成员</h2><p>在线成员（65 秒内有活动），拉黑后无法再加入</p></div>
+              <span class="mode" id="memberCount">0 人</span>
+            </div>
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead><tr><th>成员</th><th style="width:150px">IP</th><th style="width:96px">最近活动</th><th style="width:80px">状态</th><th style="width:90px"></th></tr></thead>
+                <tbody id="memberRows">
+                  <tr><td colspan="5" class="tbl-empty">当前没有在线成员。</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>黑名单 · 用户</h2><p>恢复后可以重新加入房间</p></div>
+              <span class="mode" id="banUserCount">0 个</span>
+            </div>
+            <div class="ban-list" id="banUserList"><p class="todo-empty">黑名单里没有用户。</p></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>黑名单 · 歌曲</h2><p>恢复后可以重新点播</p></div>
+              <span class="mode" id="banSongCount">0 首</span>
+            </div>
+            <div class="ban-list" id="banSongList"><p class="todo-empty">黑名单里没有歌曲。</p></div>
+          </div>
+
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>聊天管理</h2><p id="chatSummary">最近 100 条</p></div>
+              <span class="mode apply">立即生效</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>聊天记录</b><small>清空后所有人看到的聊天面板变为空，图片文件一起删除</small></div>
+              <div class="v">
+                <button class="btn ghost sm" id="chatExportBtn" type="button">导出</button>
+                <button class="btn danger sm" id="chatClearBtn" type="button">清空聊天</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 账户与安全 ============ -->
+      <section class="panel" data-body="account">
+        <div class="cards">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>管理员账户</h2><p>改完立即生效，旧密码失效</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>当前账号</b><small>上次修改：<span id="accountUpdated">—</span></small></div>
+              <div class="v"><span class="ro" id="accountName">admin</span></div>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>当前密码</b><small>验证身份用，不保存</small></div>
+              <div class="v"><input class="inp" id="acctCurrentPassword" type="password" autocomplete="current-password"></div>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>新账号</b><small>3 到 24 位字母、数字或 . _ -</small></div>
+              <div class="v"><input class="inp" id="acctUsername" type="text" autocomplete="username"></div>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>新密码</b><small>6 到 72 个字符</small></div>
+              <div class="v"><input class="inp" id="acctNewPassword" type="password" autocomplete="new-password" placeholder="必填"></div>
+            </div>
+            <div class="card-actions">
+              <button class="btn" id="acctSave" type="button">保存账户</button>
+            </div>
+            <div class="status-line" id="accountStatus"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>安全提示</h2><p>局域网产品，这几点最容易被忽略</p></div>
+              <span class="mode" id="safetyCount">—</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>默认口令</b><small>出厂账号与密码都是 admin</small></div>
+              <div class="v"><span class="st" id="defaultPwdState">—</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>管理员权限</b><small>当前登录的账号可以修改音源与账号本身</small></div>
+              <div class="v"><span class="st ok"><i></i>管理员</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>房间访问范围</b><small>服务监听在局域网，仅本机子网可访问</small></div>
+              <div class="v"><span class="ro" id="accessRange">—</span></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>主机识别</b><small>播放主机通过一次性令牌识别，令牌只写在主机数据目录</small></div>
+              <div class="v"><span class="st ok"><i></i>已启用</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 待应用 ============ -->
+      <div class="pending-bar idle" id="pendingBar">
+        <div class="pb-head">
+          <span class="pb-dot"></span>
+          <div class="pb-title" id="pbTitle">
+            全部改动已应用
+            <small id="pbSub">标着「应用后生效」的项会先攒在这里，确认无误再一次性写回</small>
+          </div>
+          <div class="pb-actions">
+            <button class="pb-toggle hide" id="pbToggle" type="button">查看</button>
+            <button class="btn ghost sm hide" id="pbDiscard" type="button">放弃</button>
+            <button class="btn sm hide" id="pbApply" type="button">应用更改</button>
+          </div>
+        </div>
+        <div class="pb-list" id="pbList"></div>
+      </div>
+    </main>
+
+    <!-- ---------- 右：现场 ---------- -->
+    <aside class="live-panel">
+      <div class="lp-title"><span>现在播放</span><span class="on-air" id="onAir">待机</span></div>
+      <div class="now" id="nowCard">
+        <div class="art" id="nowArt">♪</div>
+        <div class="t" id="nowTitle">还没有在放歌</div>
+        <div class="a" id="nowArtist">点首歌，或等主机的自动播放</div>
+        <div class="m"><span id="nowElapsed">--:--</span><span id="nowDuration">--:--</span></div>
+        <div class="p"><i id="nowProgress"></i></div>
+        <div class="f" id="nowFrom">来源 — · 点播 —</div>
+        <div class="f" id="nowSource">播放音源 —</div>
+      </div>
+
+      <div>
+        <div class="lp-title" style="margin-bottom:4px"><span>接下来</span><span id="lpQueueCount">0 首</span></div>
+        <div class="q" id="lpQueue"></div>
+      </div>
+
+      <div>
+        <div class="lp-title" style="margin-bottom:2px"><span>最近聊天</span><span id="lpChatCount">0 条</span></div>
+        <div class="feed" id="lpChat"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- ==================== 登录弹窗 ==================== -->
+<div id="loginModal" class="mask login-mask hide" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <form class="login-card" id="loginForm" autocomplete="on">
+    <div class="login-head">
+      <span class="login-logo"><img src="/cinema-assets/logo.svg?v=20261127-r39" alt=""></span>
+      <div>
+        <h2 id="loginTitle">登录控制室</h2>
+        <p>登录后直接进入管理界面，不会打断正在播放的歌</p>
+      </div>
+    </div>
+    <label class="login-field">
+      <span>管理员账号</span>
+      <input id="adminUser" type="text" autocomplete="username" placeholder="admin">
+    </label>
+    <label class="login-field">
+      <span>密码</span>
+      <input id="adminPass" type="password" autocomplete="current-password" placeholder="输入密码">
+    </label>
+    <div id="loginStatus" class="status-line"></div>
+    <div class="login-actions">
+      <button class="btn ghost" id="loginLater" type="button">先看看房间</button>
+      <button class="btn" id="loginSubmit" type="submit">登录</button>
+    </div>
+  </form>
+</div>
+
+<!-- ==================== 确认弹窗 ==================== -->
+<div id="confirmModal" class="mask hide" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="dialog">
+    <h3 id="confirmTitle">确认操作</h3>
+    <p id="confirmMessage"></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" id="confirmCancel" type="button">取消</button>
+      <button class="btn danger" id="confirmOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status"></div>
+
+<script src="/qrcode.min.js?v=1.0.0"></script>
+<script src="/admin.js?v=20261122-a2"></script>
+</body>
+</html>

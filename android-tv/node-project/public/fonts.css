@@ -1,0 +1,26 @@
+/* 全站字体：内嵌「一起听黑」（基于用户提供字体做子集，GB2312 全集 + 项目实际用字）
+   400 = 常规，600 = 粗；300–500 走常规档，600–900 走粗体档，避免浏览器合成加粗。 */
+
+@font-face {
+  font-family: "Yiqi Sans";
+  src: url("/fonts/yh-400.woff2?v=20261027") format("woff2");
+  font-weight: 300 500;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Yiqi Sans";
+  src: url("/fonts/yh-600.woff2?v=20261027") format("woff2");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --font-ui: "Yiqi Sans", "PingFang SC", "HarmonyOS Sans SC", "MiSans",
+    "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui,
+    -apple-system, sans-serif;
+  --font-num: "Yiqi Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace;
+}
