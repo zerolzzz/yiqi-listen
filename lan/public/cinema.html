@@ -11,8 +11,8 @@
    顶栏要给它们让位。这里同步打 class，早于样式表生效，避免首帧顶栏「缩一下」。*/
 if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("wco");
 </script>
-<link rel="stylesheet" href="/cinema.css?v=20261130-r46">
-<link rel="icon" type="image/svg+xml" href="/cinema-assets/logo-mark.svg?v=20261130-r46">
+<link rel="stylesheet" href="/cinema.css?v=20261130-r47">
+<link rel="icon" type="image/svg+xml" href="/cinema-assets/logo-mark.svg?v=20261130-r47">
 </head>
 <body>
 <audio id="audio" autoplay></audio>
@@ -55,7 +55,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
 
   <!-- ── 顶栏（全窗口只留这一条栏：品牌 → 导航分组 → 设置/账户） ── -->
   <header class="topbar">
-    <div class="brand"><img class="note" src="/cinema-assets/logo-mark.svg?v=20261130-r46" alt=""><b>一起听</b></div>
+    <div class="brand"><img class="note" src="/cinema-assets/logo-mark.svg?v=20261130-r47" alt=""><b>一起听</b></div>
     <nav class="nav" id="nav">
       <button class="pill on focus" data-panel="home">推荐</button>
       <button class="pill" data-panel="plaza">我的收藏</button>
@@ -98,7 +98,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           v10：整列从上到下铺满，不留大片空白。 -->
     <section class="left">
       <div class="coverwrap">
-        <div class="cover" id="cover"><img src="/cinema-assets/cover-default.svg?v=20261130-r46" alt=""></div>
+        <div class="cover" id="cover"><img src="/cinema-assets/cover-default.svg?v=20261130-r47" alt=""></div>
         <!-- AI 寄语：点播歌曲开播后先占满封面区、封面暂藏，约 15 秒淡出后露出封面；自动播放的歌不出现 -->
         <div class="blessing" id="blessing" aria-live="polite"></div>
       </div>
@@ -811,7 +811,8 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     </div>
   </div>
 
-  <!-- 更新提示弹窗。普通版本：可选「稍后提醒 / 忽略此版本」，同版本只自动弹一次；
+  <!-- 更新提示弹窗。只报版本号，不展示 Release 正文（用户不需要看更新日志）。
+       普通版本：可选「稍后提醒 / 忽略此版本」，同版本只自动弹一次；
        强制更新（Release 正文里带 force-update 注释标记）：没有关闭入口，
        点「前往下载」打开下载页，装好新版后提示自动消失。 -->
   <div class="quit-layer hidden" id="updLayer" role="dialog" aria-modal="true" aria-labelledby="updTitle">
@@ -828,7 +829,6 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           <p class="upd-sub" id="updSub"></p>
         </div>
       </div>
-      <div class="upd-notes" id="updNotes"></div>
       <div class="quit-foot">
         <button type="button" class="ghost quit-btn" id="updIgnore">忽略此版本</button>
         <button type="button" class="ghost quit-btn" id="updLater">稍后提醒</button>
@@ -843,6 +843,6 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
 
 <script src="/lyrics.js?v=20261122-l6"></script>
 <script src="/blessing.js?v=20261122-b8"></script>
-<script type="module" src="/cinema.js?v=20261130-r46"></script>
+<script type="module" src="/cinema.js?v=20261130-r47"></script>
 </body>
 </html>

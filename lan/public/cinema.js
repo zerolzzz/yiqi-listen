@@ -5969,7 +5969,7 @@ const CLOSE_ACTION_KEY = "yiqi-cinema-close-action";
 const HOTKEYS_KEY = "yiqi-cinema-hotkeys";
 const UI_SCALES = [0.8, 0.9, 1, 1.1, 1.25];
 /** 「关于」页展示的界面版本号，跟 cinema.html 里的 ?v= 一起改。 */
-const APP_BUILD = "20261130-r46";
+const APP_BUILD = "20261130-r47";
 
 let uiScale = 1;
 let hotkeysEnabled = true;
@@ -6391,20 +6391,6 @@ function readUpdateSnooze() {
   }
 }
 
-/** Release 正文是 Markdown，这里只做「能看」级别的清理，不走富文本（避免注入） */
-function updateNotesText(info) {
-  return String(info?.notes || "")
-    .replace(/<!--[\s\S]*?-->/g, "")      // 去掉 force 标记这类注释
-    .replace(/^#{1,6}\s*/gm, "")          // ### 标题
-    .replace(/\*\*(.+?)\*\*/g, "$1")      // **加粗**
-    .replace(/`([^`]+)`/g, "$1")          // 行内代码
-    .replace(/^\s*\|.*$/gm, "")           // 表格整行去掉（弹窗里排不出表格，反而更乱）
-    .replace(/^\s*[-*]\s+/gm, "· ")        // 列表符号统一成中文间隔点
-    .replace(/\r\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 function renderUpdatePill(info) {
   const pill = $("#updatePill");
   if (!pill) return;
@@ -6469,21 +6455,17 @@ function showUpdateModal(info, { forced = Boolean(info?.forced), fromPill = fals
     ? (version ? `必须更新到 v${version}` : "必须更新")
     : (version ? `发现新版本 v${version}` : "发现新版本");
 
+  // 副标题只说用户关心的两句：现在是什么版本、这个版本能不能跳过。
+  // Release 正文（更新日志）一律不展示 —— 那是给开发看的，用户只需要点下载。
   const sub = $("#updSub");
   if (sub) {
-    const when = String(info?.publishedAt || "").slice(0, 10);
-    if (forced) sub.textContent = fromPill ? "这个版本必须更新，无法跳过" : "这个版本必须更新，完成更新前会反复提示";
-    else sub.textContent = [when ? `发布于 ${when}` : "", "更新不会丢失房间数据和歌单"].filter(Boolean).join(" · ");
+    const current = info?.current ? `当前 v${info.current}` : "";
+    if (forced) sub.textContent = [current, "必须更新，无法跳过"].filter(Boolean).join(" · ");
+    else sub.textContent = current || "更新不会丢失房间数据和歌单";
   }
 
-  const notes = $("#updNotes");
-  if (notes) {
-    const text = updateNotesText(info);
-    notes.textContent = text;
-    notes.classList.toggle("is-empty", !text);
-    notes.scrollTop = 0;
-  }
-
+  // 不再渲染 Release 正文 —— 用户只需要知道「有新版本」和怎么装，
+  // 更新日志对普通用户是噪音（也免得长正文把弹窗撑成一屏滚动）。
   const ignore = $("#updIgnore");
   const later = $("#updLater");
   if (ignore) ignore.hidden = forced;

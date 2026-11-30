@@ -119,7 +119,7 @@
 | 音源库 | 导入音源脚本、设置默认音源、解析失败时按优先级换源 |
 | 成员与聊天 | 在线成员、踢出、清理聊天 |
 | 账户与安全 | 管理员口令 |
-| 关于 | 软件版本、最新版本、检查更新、更新日志 |
+| 关于 | 软件版本、最新版本、检查更新、前往下载 |
 
 ![控制台](screenshots/admin-console.png)
 
@@ -220,42 +220,6 @@ node lan/server.mjs
 
 ---
 
-## 目录地图
-
-```
-lan/                       后端 + 全部前端静态资源（零 npm 依赖）
-  server.mjs               唯一 HTTP 服务：路由、SSE、播放状态、搜索、下载、歌词
-  lx-source-node.mjs       LX / CeruMusic 音源脚本运行时（node:vm）
-  source-race.mjs          多音源赛跑：谁先解析成功用谁
-  source-preview.mjs       试听片段识别（30s 判定失败，避免拿试听当正片）
-  audio-cache.mjs          下一首预取缓存（LRU + 容量上限）
-  auto-play.mjs            随机播放热门 / 儿歌模式的选曲规则
-  library.mjs              收藏歌单 / 喜欢的音乐 / 自建歌单（落 sqlite）
-  lyrics 相关              lyrics.js（共享解析器）、ai-blessing.mjs
-  public/                  前端，纯原生 JS（无框架、无构建）
-    cinema.*               影院版主界面（桌面主机用）
-    app.*                  手机端点歌页
-    tv.*                   TV 大屏 / 歌词模式
-    desktop-lyrics.*       桌面歌词浮窗
-    admin.*                控制台
-  tests/                   单元测试（node --test）
-
-electron-app/              Electron 壳层 + 打包
-  src/main.js              主进程：拉后端、主窗、歌词窗、托盘、IPC、崩溃自愈
-  src/preload.js           contextBridge 白名单（前端唯一能碰到的 API）
-  build/                   icon.ico、安装脚本、lx-worker、窗口探针 exe
-  dist/yiqi-setup.iss      Inno Setup 6 安装包脚本
-  scripts/verify-build.mjs 打包后自检（产物 vs 源码逐字节比对）
-
-android-tv/                Android TV 版（WebView + 原生 Node 桥）
-windows-app/               ⚠️ 已冻结：历史 C# WinForms 实现，仅作协议参考
-installer/                 影院版 PowerShell 启动脚本（旧分发形态）
-logo-final/                品牌 logo 的定稿 SVG 与生成脚本
-screenshots/               README 用的界面截图
-```
-
----
-
 ## 发布新版本（让用户收到更新）
 
 软件启动后会在 5 秒后静默问一次服务端的 `/api/update`，服务端再去读 GitHub 的
@@ -272,7 +236,7 @@ screenshots/               README 用的界面截图
 
 | 情况 | 表现 |
 |---|---|
-| 有新版本 | 开机自动弹一次说明弹窗（Release 正文原样展示，表格行会被去掉） |
+| 有新版本 | 开机自动弹一次提示，只报版本号，不展示更新日志 |
 | 点了「稍后提醒」 | 24 小时内不再自动弹，顶栏胶囊还在 |
 | 点了「忽略此版本」 | 这个版本不再提示；出了更新的版本会重新提示 |
 | 已经是新版 | 安静地什么也不做，只在设置 → 关于里显示「已是最新」 |
@@ -284,12 +248,9 @@ screenshots/               README 用的界面截图
 
 ### 强制更新
 
-在 Release 正文里加一行注释标记即可（渲染出来看不见，不会影响说明排版）：
+在 Release 正文里加一行注释标记即可（正文反正不展示给用户，加哪都行）：
 
 ```markdown
-### 这一版必须更新
-- 修了 xxx
-
 <!-- force-update -->
 ```
 

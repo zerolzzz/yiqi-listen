@@ -136,7 +136,7 @@ async function shoot({ forced, file }) {
         forced: document.querySelector("#updCard").classList.contains("is-forced"),
         title: document.querySelector("#updTitle").textContent,
         sub: document.querySelector("#updSub").textContent,
-        notesLen: document.querySelector("#updNotes").textContent.length,
+        hasNotes: Boolean(document.querySelector("#updNotes")),
         ignoreHidden: document.querySelector("#updIgnore").hidden,
         laterHidden: document.querySelector("#updLater").hidden,
         pill: document.querySelector("#updatePill").hidden ? "(hidden)" : document.querySelector("#updatePillText").textContent,

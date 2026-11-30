@@ -307,22 +307,13 @@ body.theme-paper .trans-rail .trans-line{text-shadow:0 0 12px var(--trans-glow),
 .update-pill.is-forced{background:var(--accent);border-color:var(--accent);color:var(--accent-ink,#fff)}
 .update-pill.is-forced .update-dot{background:var(--accent-ink,#fff);box-shadow:none}
 
-/* 更新弹窗（复用 .quit-layer/.quit-card 的玻璃底，只加宽和说明区） */
-.upd-card{width:min(560px,100%)}
+/* 更新弹窗（复用 .quit-layer/.quit-card 的玻璃底，只收窄一点）
+   只报版本号，不放 Release 正文，所以卡片保持一行标题 + 一行小字的高度。 */
+.upd-card{width:min(440px,100%)}
 .upd-heading{min-width:0;flex:1}
 .upd-sub{margin:3px 0 0;color:var(--ink-3);font-size:12.5px;line-height:1.5}
-.upd-notes{margin-top:14px;max-height:min(44vh,320px);overflow:auto;padding-right:4px;
-  color:var(--ink-2);font-size:13px;line-height:1.68;
-  white-space:pre-wrap;overflow-wrap:anywhere;
-  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 6px,#000 calc(100% - 6px),transparent 100%);
-  mask-image:linear-gradient(180deg,transparent 0,#000 6px,#000 calc(100% - 6px),transparent 100%)}
-/* 说明为空（Release 正文没写）时不留一块空盒子 */
-.upd-notes.is-empty{display:none}
 .upd-card.is-forced .quit-badge{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 42%,var(--line))}
 .upd-foot-note{margin:0;padding-right:auto;color:var(--ink-3);font-size:12px;line-height:1.5}
-@media (max-width:520px){
-  .upd-notes{max-height:38vh}
-}
 .gear{width:30px;height:30px;display:grid;place-items:center;color:var(--ink-2);
   background:transparent;border:1px solid transparent;border-radius:var(--r-sm);
   transition:background .13s,color .13s,border-color .13s}

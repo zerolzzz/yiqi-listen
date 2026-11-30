@@ -33,7 +33,7 @@ import { createUpdateChecker } from "./update-check.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
 // 设置窗「关于」页展示用。改前端资源版本号时顺手改这里，方便对工单。
-const LAN_VERSION = "2026.11.30-r46";
+const LAN_VERSION = "2026.11.30-r47";
 /**
  * 对外版本号 —— 跟 GitHub Release 的 tag 对齐（tag `v0.1` → 这里写 "0.1"）。
  * 发新版时三处一起改：这个常量、安装包版本号、Release tag。
