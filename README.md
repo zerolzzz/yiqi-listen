@@ -306,3 +306,5 @@ cd electron-app && npm run verify
 [MIT](LICENSE) © 2026 问问
 
 简单说：可以自由使用、修改、分发、商用，保留版权声明即可。软件按「现状」提供，不承担使用后果。
+
+> 例外：`lan/public/vendor/amll/` 内的 AMLL 歌词渲染器（以及由 YAQMC 移植的桌面歌词/歌词视图实现）受 **AGPL-3.0-only** 约束，见 [LICENSE-AGPL-3.0.txt](LICENSE-AGPL-3.0.txt) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；分发包含该目录的产物时需同时满足 AGPL-3.0 的要求。

@@ -34,6 +34,7 @@
     progress: document.querySelector("#progress"),
     lyrics: document.querySelector("#lyrics"),
     lyricTrack: document.querySelector("#lyricTrack"),
+    amllStage: document.querySelector("#amllStage"),
     noLyric: document.querySelector("#noLyric"),
     nlTitle: document.querySelector("#nlTitle"),
     nlSub: document.querySelector("#nlSub"),
@@ -45,6 +46,17 @@
   };
 
   const DEFAULT_PALETTE = { accent: "#9cffdf", rgb: [156, 255, 223], primary: "#eafcff" };
+
+  // r72 · 沉浸歌词字体（控制室「沉浸歌词外观」下拉）：值必须与 server.mjs 的 LYRICS_IMMERSIVE_FONTS 一致。
+  // 字体栈对齐影院版底栏流光（cinema.js FLUX_FONTS）。
+  const IMMERSIVE_FONTS = {
+    system: "",
+    yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
+    dengxian: '"DengXian", "等线", sans-serif',
+    simhei: '"SimHei", "黑体", sans-serif',
+    simsun: '"SimSun", "宋体", serif',
+    kaiti: '"KaiTi", "楷体", serif',
+  };
 
   const store = {
     data: null,
@@ -122,7 +134,8 @@
       const artist = encodeURIComponent(item?.fallbackArtist || item?.artist || item?.singer || "");
       return `/api/cover/by-song?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&title=${title}&artist=${artist}`;
     }
-    return "";
+    // r79 · 歌曲没有封面 → 控制台设置的自定义默认专辑封面（没设置时为空串）
+    return String(store?.data?.defaultCoverUrl || "");
   }
 
   function currentPosition() {
@@ -608,14 +621,393 @@
     if (track.style.transform !== value) track.style.transform = value;
   }
 
+  /* ---------------- r71 · 沉浸模式歌词：AMLL 逐字舞台 ----------------
+     影院「沉浸」按钮打开的 TV 大屏，歌词换成和影院底栏同款的 AMLL 0.5.2 逐字舞台
+     （YAQMC 同款样式）：粗体左对齐大行、当前句逐字扫光 + 弹性抬升、远处行缩小变淡模糊、
+     换句弹簧滚动，全部由 AMLL 官方 DomLyricPlayer 自己算。
+     引擎（./vendor/amll/amll-core.bundle.mjs）动态加载；只有「时间轴歌词」交给 AMLL：
+     引擎加载中 / 加载失败 / 待机提示 / 静态歌词 / 无歌词版式 仍走旧版 #lyricTrack。 */
+  const AMLL_APP_BUILD = "20261230-r79";
+  const AMLL_BUNDLE_URL = "./vendor/amll/amll-core.bundle.mjs";
+  const AMLL_ALIGN_POSITION = 0.4;   // 当前句中心落在舞台高的 40%（上少下多，YAQMC 默认 0.35 同思路）
+  const amllState = {
+    mod: null,        // null=未加载 · false=加载失败（永久回退旧版）· 模块对象=就绪
+    loading: null,    // 加载中的 Promise
+    player: null,     // AMLL LyricPlayer 实例
+    stage: null,      // 播放器挂在哪个 #amllStage
+    key: "",          // 当前 setLyricLines 对应的「歌 + 歌词列表」
+    lines: null,      // 当前 store.lines 引用
+    built: null,      // 送进 AMLL 的 LyricLine[]（毫秒）
+    active: false,    // .lyric-stage 是否已交给 AMLL
+    lastTime: -1,     // 上一帧喂给 AMLL 的毫秒时间
+    lastTick: 0,      // 上一帧 performance.now()
+    playing: null,    // 上一帧告诉 AMLL 的播放状态
+    styleSig: "",
+  };
+
+  function amllReducedMotion() {
+    try { return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true; } catch { return false; }
+  }
+
+  /** 动态加载引擎（只加载一次；失败返回 null 并永久回退旧版歌词轨道） */
+  function amllEnsureLoading() {
+    if (amllState.mod) return Promise.resolve(amllState.mod);
+    if (amllState.mod === false) return Promise.resolve(null);
+    if (amllState.loading) return amllState.loading;
+    amllState.loading = import(`${AMLL_BUNDLE_URL}?v=${AMLL_APP_BUILD}`)
+      .then((mod) => {
+        amllState.mod = mod && typeof mod.LyricPlayer === "function" ? mod : false;
+        return amllState.mod || null;
+      })
+      .catch((error) => {
+        amllState.mod = false;
+        console.warn("[amll] 逐字歌词引擎加载失败，回退旧版歌词", error);
+        return null;
+      })
+      .then((mod) => {
+        amllState.loading = null;
+        // 引擎到位时可能已经有同步歌词在等：立刻重走一遍渲染，让 AMLL 接管
+        if (mod && store.lines.length && store.data?.playback?.current) {
+          try { renderLyrics(true); } catch { /* 下一帧循环还会再试 */ }
+        }
+        return mod;
+      });
+    return amllState.loading;
+  }
+
+  /** store.lines → AMLL LyricLine[]（毫秒）。译文放进 translatedLyric，AMLL 会作为小字排在主句下方；
+   *  没有 words 的署名行 / 整行时间轴按「整行一个词」交给 AMLL 扫光。 */
+  function buildAmllLines(lines) {
+    const out = [];
+    const list = Array.isArray(lines) ? lines : [];
+    for (let index = 0; index < list.length; index += 1) {
+      const line = list[index];
+      if (!line) continue;
+      const text = String(line.text || "");
+      if (!text.trim()) continue;
+      const startMs = Math.max(0, Math.round((Number(line.time) || 0) * 1000));
+      let endMs = Math.round((Number(line.end) || 0) * 1000);
+      if (!(endMs > startMs)) endMs = startMs + 4000;
+      const words = [];
+      if (Array.isArray(line.words) && line.words.length) {
+        for (const word of line.words) {
+          const seg = String((word && word.text) || "");
+          if (!seg) continue;
+          let ws = Math.round((Number(word.start) || 0) * 1000);
+          let we = Math.round((Number(word.end) || 0) * 1000);
+          if (!Number.isFinite(ws) || ws < 0) ws = startMs;
+          if (!Number.isFinite(we) || we < ws) we = ws;
+          words.push({ startTime: ws, endTime: we, word: seg });
+        }
+      }
+      if (!words.length) words.push({ startTime: startMs, endTime: endMs, word: text });
+      // 行内字时间必须单调不减，否则 AMLL 的逐字遮罩会算反
+      let cursor = 0;
+      for (const word of words) {
+        if (word.startTime < cursor) word.startTime = cursor;
+        if (word.endTime < word.startTime) word.endTime = word.startTime;
+        cursor = word.endTime;
+      }
+      const lastWordEnd = words[words.length - 1].endTime;
+      if (lastWordEnd > endMs) endMs = lastWordEnd;
+      out.push({
+        words,
+        translatedLyric: String(line.trans || ""),
+        romanLyric: "",
+        startTime: startMs,
+        endTime: endMs,
+        isBG: false,
+        isDuet: false,
+      });
+    }
+    return out;
+  }
+
+  /* 逐句量宽：AMLL 默认按舞台宽自动折行，偶尔一句二三十字折成两行会把上下行挤开；
+     这里用 canvas 按舞台当前字体量出每句的自然宽度，超过「舞台可用宽」就等比缩字号，
+     只写到该行 wrapper 的内联 font-size 上（AMLL 的 ResizeObserver 看到行变矮会自己重排）。
+     没超宽的行不写内联，继续吃 CSS 变量（换尺寸 / 换字体自动跟着变）。
+     r71 修正：可用宽要扣掉 wrapper 的左右 padding（--lyric-line-padding-x，1em）**以及**
+     内层 .FmKaba_lyricLine 自己的 .2em 左右 padding —— 之前只扣了前者，英文长句
+     「It's been a long day without you, my friend」在 1920 宽下刚好被挤掉最后一个词折行。 */
+  const AMLL_FIT_PROBE = 100;
+  const amllMetrics = { ctx: null, font: "", spacing: null };
+
+  function amllTextWidth(text, font, spacingPx) {
+    if (!amllMetrics.ctx) {
+      const canvas = document.createElement("canvas");
+      amllMetrics.ctx = canvas.getContext("2d");
+      if (!amllMetrics.ctx) return 0;
+    }
+    const ctx = amllMetrics.ctx;
+    if (amllMetrics.font !== font) { ctx.font = font; amllMetrics.font = font; }
+    const spacing = `${spacingPx.toFixed(2)}px`;
+    if (amllMetrics.spacing !== spacing && "letterSpacing" in ctx) {
+      ctx.letterSpacing = spacing;
+      amllMetrics.spacing = spacing;
+    }
+    return ctx.measureText(text).width;
+  }
+
+  /* 每行左右两侧一共占掉多少 em：从已挂载的 wrapper 现量（wrapper padding + 行内层 padding），
+     量不到按 AMLL 宽屏默认值兜底：wrapper 1em + lyricLine .2em = 1.2em */
+  function amllSidePaddingEm(groups) {
+    const mounted = groups.find((g) => g && g.element && g.element.parentElement);
+    if (!mounted) return 1.2;
+    const el = mounted.element;
+    const wcss = getComputedStyle(el);
+    const wfont = Number.parseFloat(wcss.fontSize) || 0;
+    if (!(wfont > 0)) return 1.2;
+    let pad = Number.parseFloat(wcss.paddingLeft) || 0;
+    const lineEl = el.querySelector(".FmKaba_lyricLine") || el.firstElementChild;
+    if (lineEl) pad += Number.parseFloat(getComputedStyle(lineEl).paddingLeft) || 0;
+    const em = pad / wfont;
+    return Number.isFinite(em) && em >= 0 ? em : 1.2;
+  }
+
+  function amllFitLines() {
+    const player = amllState.player;
+    const stage = amllState.stage || els.amllStage;
+    if (!player || !stage) return;
+    const lines = amllState.built;
+    const groups = player.currentLyricGroups;
+    if (!Array.isArray(lines) || !Array.isArray(groups) || !groups.length) return;
+    const stageW = stage.clientWidth;
+    if (stageW < 40) return;
+    const playerEl = typeof player.getElement === "function" ? player.getElement() : null;
+    if (!playerEl) return;
+    const css = getComputedStyle(playerEl);
+    const base = Number.parseFloat(css.fontSize) || 0;
+    if (!(base > 0)) return;
+    const font = `${css.fontStyle} ${css.fontWeight} ${AMLL_FIT_PROBE}px ${css.fontFamily}`;
+    const rawSpacing = css.letterSpacing && css.letterSpacing !== "normal" ? Number.parseFloat(css.letterSpacing) : 0;
+    const spacingEm = Number.isFinite(rawSpacing) ? rawSpacing / base : 0;
+    const padEm = amllSidePaddingEm(groups);
+    // 留 1.5% 余量：每个词是独立的 inline-block（亚像素取整 / 空格字宽与 canvas 略有出入），
+    // 贴着边算会把最后一个词挤到下一行
+    const avail = stageW * 0.985;
+    for (let i = 0; i < groups.length; i += 1) {
+      const group = groups[i];
+      const el = group && group.element;
+      const line = lines[i];
+      if (!el || !line) continue;
+      const text = (line.words || []).map((w) => (w && w.word) || "").join("");
+      if (!text.trim()) { el.style.removeProperty("font-size"); continue; }
+      const natural = amllTextWidth(text, font, spacingEm * AMLL_FIT_PROBE);
+      if (!(natural > 0)) { el.style.removeProperty("font-size"); continue; }
+      // 100px 探针下的自然宽度按字号等比换算；左右 padding 也是 em，一起占宽度
+      const maxSize = avail / (natural / AMLL_FIT_PROBE + padEm * 2);
+      if (maxSize < base - 0.25) {
+        el.style.fontSize = `${Math.max(12, Math.floor(maxSize * 10) / 10).toFixed(1)}px`;
+      } else {
+        el.style.removeProperty("font-size");
+      }
+    }
+  }
+
+  /** 把 TV 舞台参数同步到 AMLL 播放器（对齐 YAQMC LyricsViewport 与影院 r70 那套） */
+  function amllApplySettings() {
+    const reduced = amllReducedMotion();
+    const stage = amllState.stage || els.amllStage;
+    if (stage) stage.dataset.wordJump = reduced ? "false" : "true";
+    const player = amllState.player;
+    if (!player) return;
+    // r73/r74/r75 · 「歌词模糊效果」开关：开（默认）= AMLL 原生的非当前句模糊（远处行缩小变淡模糊）；
+    // 关 = setEnableBlur(false)：AMLL 不再写 blur，所有行 filter: blur(0px)、opacity 1、只缩到 97%，
+    // 非当前句由 tv.css 的 .is-next-plain 规则统一压到 0.45（清晰、暗一档，只有当前句亮白）。开关状态算进 styleSig，切换时重设并重排。
+    const blurOn = store.data?.lyricsImmersiveNextBlur !== false;
+    const sig = `${reduced ? "reduced" : "full"}|${blurOn ? "blur" : "plain"}`;
+    if (amllState.styleSig !== sig) {
+      amllState.styleSig = sig;
+      try {
+        player.setAlignAnchor("center");
+        player.setAlignPosition(AMLL_ALIGN_POSITION);
+        player.setEnableSpring(!reduced);
+        player.setEnableScale(true);
+        player.setEnableBlur(blurOn);
+        player.setHidePassedLines(false);
+        player.setWordFadeWidth(0.5);
+        player.setMaskObsceneWords("");
+      } catch (error) {
+        console.warn("[amll] 应用歌词外观失败", error);
+      }
+    }
+    // 舞台尺寸 / 字号（cqh）变了或刚载入歌词：逐句量宽收字号，再重排一次
+    try {
+      // 字号倍率变了：同步 AMLL 缓存的基准字号（间奏圆点等内部尺寸跟着走）
+      const el = typeof player.getElement === "function" ? player.getElement() : null;
+      const px = el ? Number.parseFloat(getComputedStyle(el).fontSize) : 0;
+      if (Number.isFinite(px) && px > 0) player._baseFontSize = px;
+      amllFitLines();
+      player.calcLayout(true);
+    } catch (error) {
+      console.warn("[amll] 重排歌词失败", error);
+    }
+  }
+
+  /** 建播放器（只建一次）：挂到 #amllStage（大屏无交互，不绑行点击 / 右键） */
+  function amllEnsurePlayer() {
+    const stage = els.amllStage;
+    const mod = amllState.mod;
+    if (!stage || !mod || typeof mod.LyricPlayer !== "function") return null;
+    if (amllState.player && amllState.stage === stage) return amllState.player;
+    try {
+      const player = new mod.LyricPlayer();
+      const el = player.getElement();
+      el.classList.add("amll-stage__player");
+      stage.replaceChildren(el);
+      // AMLL 在构造函数里读字号时元素还没挂进 DOM（只读到 16px 默认值），
+      // 挂进已显示的舞台后同步成真实 cqh 字号（只影响间奏圆点，行高每行自己按 CSS 字号算）
+      try {
+        const px = Number.parseFloat(getComputedStyle(el).fontSize);
+        if (Number.isFinite(px) && px > 0) player._baseFontSize = px;
+      } catch { /* 私有字段拿不到就维持原值 */ }
+      amllState.player = player;
+      amllState.stage = stage;
+      amllState.key = "";
+      amllState.lines = null;
+      amllState.built = null;
+      amllState.lastTime = -1;
+      amllState.lastTick = 0;
+      amllState.playing = null;
+      amllState.styleSig = "";
+      amllApplySettings();
+      return player;
+    } catch (error) {
+      console.warn("[amll] 播放器初始化失败，回退旧版歌词", error);
+      amllState.player = null;
+      return null;
+    }
+  }
+
+  /** 进入 AMLL 模式：挂 .is-amll，按需 setLyricLines */
+  function amllActivate(key, position) {
+    const stage = els.lyrics;
+    if (!stage) return false;
+    // 先露出舞台：播放器挂载后读到的计算字号才是真实的 cqh 字号
+    stage.classList.add("is-amll");
+    const player = amllEnsurePlayer();
+    if (!player) {
+      stage.classList.remove("is-amll");
+      return false;
+    }
+    amllState.active = true;
+    if (amllState.key !== key || amllState.lines !== store.lines) {
+      const built = buildAmllLines(store.lines);
+      amllState.key = key;
+      amllState.lines = store.lines;
+      amllState.built = built;
+      amllState.lastTime = -1;
+      amllState.playing = null;
+      amllApplySettings();
+      const timeMs = Math.max(0, Math.round(position * 1000));
+      try {
+        // setLyricLines 内部会 setCurrentTime(t, true) + calcLayout(true) + update(0)
+        player.setLyricLines(built, timeMs);
+        amllFitLines();
+      } catch (error) {
+        console.warn("[amll] 载入歌词失败", error);
+      }
+      amllState.lastTime = timeMs;
+    }
+    return true;
+  }
+
+  /** 退出 AMLL 模式：摘 .is-amll，暂停播放器，作废当前歌词缓存（下次重新 setLyricLines） */
+  function amllDeactivate() {
+    if (!amllState.active) return;
+    amllState.active = false;
+    amllState.key = "";
+    amllState.lines = null;
+    amllState.playing = null;
+    amllState.lastTime = -1;
+    try { els.lyrics?.classList.remove("is-amll"); } catch { /* 忽略 */ }
+    try { amllState.player?.pause?.(); } catch { /* 播放器可能还没建好 */ }
+  }
+
+  /** 时间跳变（首次对齐 / 拖进度 / 换歌）：用 seeking 语义让 AMLL 直接落位，不甩弹簧 */
+  function amllSnapTo(position) {
+    const player = amllState.player;
+    if (!player) return;
+    const timeMs = Math.max(0, Math.round(position * 1000));
+    amllState.lastTime = timeMs;
+    try {
+      player.setCurrentTime(timeMs, true);
+      player.calcLayout(true);
+      player.update(0);
+    } catch { /* 忽略单次跳转失败，下一帧会重新对时 */ }
+  }
+
+  /** 每帧喂时间：同步播放/暂停，再 setCurrentTime + update(deltaMs) 推进弹簧 */
+  function amllTick(position) {
+    const st = amllState;
+    const player = st.player;
+    if (!player) return;
+    const now = performance.now();
+    const delta = st.lastTick ? Math.min(100, Math.max(0, now - st.lastTick)) : 16;
+    st.lastTick = now;
+    const playing = store.data?.playback?.status === "playing" && !!store.data?.playback?.current;
+    if (st.playing !== playing) {
+      st.playing = playing;
+      try { if (playing) player.resume(); else player.pause(); } catch { /* 忽略 */ }
+    }
+    const timeMs = Math.max(0, Math.round(position * 1000));
+    if (st.lastTime < 0 || Math.abs(timeMs - st.lastTime) > 2000) {
+      // 首次对齐 / 拖进度 / 换歌跳变：直接落位，不甩弹簧
+      amllSnapTo(position);
+      return;
+    }
+    if (timeMs !== st.lastTime) {
+      st.lastTime = timeMs;
+      try { player.setCurrentTime(timeMs, false); } catch { /* 忽略 */ }
+    }
+    try { player.update(delta); } catch { /* 忽略 */ }
+  }
+
+  /* ---------------- r72 · 沉浸歌词外观（控制室下发） · r73/r74 改版 ----------------
+     控制室「歌词与 TV → 沉浸歌词外观」里的字号 / 字体 / 「歌词模糊效果」开关随 /api/state 一起到：
+       · 字体     → --tv-lyric-font（字体栈，默认 var(--font-ui)）
+       · 字号     → --lyrics-font-scale（AMLL）与 --lyric-scale（旧版轨道）的乘数
+       · 歌词模糊效果（lyricsImmersiveNextBlur）→ 开（默认）：AMLL 默认的非当前句模糊（远处行缩小变淡模糊）；
+         关：stage 挂 .is-next-plain，AMLL 逐字舞台由 amllApplySettings() 调 player.setEnableBlur(false)——
+         不再模糊，但只有正在唱的当前句正常亮白；唱过 / 未唱的行由 CSS 统一压到 0.45（清晰、暗一档）；
+         旧版兜底轨道同样把非当前行压到 0.45（译文 0.32）。
+     r73：删掉 r72 误加的「不透明度」——用户要的是模糊效果的开关，不是整块歌词半透明。
+     r74：关掉不再是「隐藏后续行」（用户要的是不模糊、和唱的歌词一样显示），而是关掉模糊本身。
+     r75：关掉时不再把非当前行提到全亮（太抢眼），改为清晰但暗一档，只有当前句高亮。
+     返回 { scale, changed }：changed 时调用方要重排一次（AMLL 重新量宽 / 旧轨道重新 fitLine）。 */
+  let immersiveLyricSig = "";
+  function applyImmersiveLyricStyle(stage) {
+    const data = store.data || {};
+    const scaleRaw = Number(data.lyricsImmersiveScale);
+    const scale = Number.isFinite(scaleRaw) ? clamp(scaleRaw, 60, 160) / 100 : 1;
+    const fontRaw = String(data.lyricsImmersiveFont || "system");
+    const fontKey = Object.prototype.hasOwnProperty.call(IMMERSIVE_FONTS, fontRaw) ? fontRaw : "system";
+    const plain = data.lyricsImmersiveNextBlur === false;
+    const sig = `${scale}|${fontKey}|${plain ? "plain" : "blur"}`;
+    const changed = sig !== immersiveLyricSig;
+    if (changed && stage) {
+      immersiveLyricSig = sig;
+      stage.style.setProperty("--tv-lyric-font", fontKey === "system" ? "var(--font-ui)" : IMMERSIVE_FONTS[fontKey]);
+      // 默认值（跟随界面）直接撤掉内联覆盖，回到样式表默认。
+      if (fontKey === "system") stage.style.removeProperty("--tv-lyric-font");
+      stage.classList.toggle("is-next-plain", plain);
+    }
+    return { scale, changed };
+  }
+
   function renderLyrics(force, positionOverride) {
     const stage = els.lyrics;
     if (!stage || !els.lyricTrack) return;
+
+    // r72/r73/r74/r75 · 控制室下发的沉浸歌词外观（字体 / 字号 / 歌词模糊效果），每趟渲染先同步到舞台
+    const imm = applyImmersiveLyricStyle(stage);
 
     // 没歌词走另一套版式（对齐安卓 TV 的 nolyrics 模式），这里直接让位
     const lyricless = noLyricActive();
     els.stage.classList.toggle("is-nolyric", lyricless);
     if (lyricless) {
+      amllDeactivate();
       renderNoLyric();
       return;
     }
@@ -625,9 +1017,10 @@
     const lines = store.lines;
     // 有译文时主句收一档，给下面那行小字腾出行高，否则八行会叠在一起
     const hasTrans = lines.some((line) => line.trans);
-    // 行数多了字收一档；8 行仍有 0.87 倍，三米外依然看得清
-    const scale = (count > 5 ? Math.max(0.86, 1 - (count - 5) * 0.043) : 1) * (hasTrans ? 0.92 : 1);
+    // 行数多了字收一档；8 行仍有 0.87 倍，三米外依然看得清；再乘控制室下发的字号倍率
+    const scale = (count > 5 ? Math.max(0.86, 1 - (count - 5) * 0.043) : 1) * (hasTrans ? 0.92 : 1) * imm.scale;
     stage.style.setProperty("--lyric-scale", String(scale));
+    stage.style.setProperty("--lyrics-font-scale", String(imm.scale));
     stage.classList.toggle("has-trans", hasTrans);
 
     let mode = "hint";
@@ -652,6 +1045,23 @@
       texts = lines;
     }
 
+    // r71 · 有时间轴的歌词交给 AMLL 逐字舞台（挂 .is-amll 后直接返回，旧轨道不再重建）
+    if (mode === "rolling") {
+      const position = typeof positionOverride === "number" ? positionOverride : currentPosition();
+      if (amllState.mod === null) {
+        // 引擎首次加载中：这一趟先走旧版轨道，加载完 amllEnsureLoading 会重走一遍渲染
+        void amllEnsureLoading();
+      } else if (amllState.mod && amllActivate(`${store.itemKey}|${lines.length}`, position)) {
+        stage.classList.remove("is-hint");
+        // 字号 / 字体 / 歌词模糊效果开关变了：AMLL 需要重新量宽并重排（含 setEnableBlur）
+        if (imm.changed) amllApplySettings();
+        return;
+      }
+    } else {
+      // 待机提示 / 静态歌词：旧版版式，摘掉 AMLL
+      amllDeactivate();
+    }
+
     // 只有「歌词本身变了」才重建 DOM；换句只改 class 与位移。
     // lyricMode 也算进 key：两种模式显示的行数不同（8 行 / 5 行），
     // 行高和字号都跟着变，不重建的话切过去还是旧行高，字会被拉得很稀。
@@ -667,6 +1077,9 @@
       store.karaokeFill = null;
       store.karaokeWords = null;
       store.activeLine = -1;
+    } else if (imm.changed && mode === "rolling") {
+      // 字体 / 字号变了但歌词没变：旧版轨道重新量宽收字号
+      fitLyricLines();
     }
 
     stage.classList.toggle("is-hint", mode === "hint");
@@ -831,9 +1244,12 @@
       els.nlTitle.textContent = current.title || "未知曲目";
       const artist = current.artist || current.album || "未知歌手";
       const who = current.requesterName || "";
-      els.nlSub.innerHTML = who
-        ? `${escapeHtml(artist)}<i>·</i><em>${escapeHtml(who)} 点播</em>`
-        : escapeHtml(artist);
+      const note = String(current.note || "").trim();
+      els.nlSub.innerHTML = [
+        escapeHtml(artist),
+        who ? `<em>${escapeHtml(who)} 点播</em>` : "",
+        note ? `<em>💬 ${escapeHtml(note)}</em>` : "",
+      ].filter(Boolean).join("<i>·</i>");
       buildNoLyricWave();
     }
     // 每次都量一次：这块刚显示时宽度才有值，隐藏期间量不到，不能只依赖换歌那一次
@@ -941,11 +1357,11 @@
   function renderCurrent() {
     const current = store.data?.playback?.current;
     if (current) {
-      els.currentSource.textContent = current.type === "bilibili"
+      els.currentSource.textContent = (current.type === "bilibili"
         ? "bilibili 音频"
         : current.requesterId === "__popular__"
-          ? `${current.sourceName || "音乐"} · 热门随机播放`
-          : `${current.sourceName || "音乐"} · ${current.requesterName || "用户"}点播`;
+          ? `${current.sourceName || "音乐"} · ${current.requesterName || "热门随机"}自动播放`
+          : `${current.sourceName || "音乐"} · ${current.requesterName || "用户"}点播`) + (current.note ? ` · 💬 ${current.note}` : "");
       els.currentTitle.textContent = current.title || "未知曲目";
       fitTitle();
       // 电视上只留歌手：带上专辑名基本都会被省略号截断，还和歌名重复
@@ -1006,6 +1422,8 @@
       // 重建完 syncRowHeight / fitLyricLines / scrollLyrics 它内部都会跑一遍，
       // 这里不要再手动调，否则 rowH 会被算两遍
       renderLyrics(true);
+      // r71：AMLL 模式下舞台高度变了（cqh 字号跟着变），重算逐句字号并重排
+      if (amllState.active) { try { amllApplySettings(); } catch {} }
       // 歌名容器的宽度也变了（桌面是整列、手机是封面右边那一条），必须重新缩字号
       fitTitle();
       if (els.stage.classList.contains("is-nolyric")) fitOneLine(els.nlTitle, 0.55);
@@ -1017,7 +1435,7 @@
     const items = Array.isArray(store.data?.queue) ? store.data.queue : [];
     const next = items[0];
     const sig = next
-      ? `${next.queueId || next.id}|${next.title || ""}|${next.artist || ""}|${next.requesterName || ""}`
+      ? `${next.queueId || next.id}|${next.title || ""}|${next.artist || ""}|${next.requesterName || ""}|${next.note || ""}`
       : "";
     if (sig === store.nextSig) return;
     store.nextSig = sig;
@@ -1029,7 +1447,7 @@
     els.nextBox.hidden = false;
     els.nextTitle.textContent = next.title || "未知曲目";
     // 歌手 + 点歌人：谁点的歌在点歌房里比专辑名有用
-    els.nextWho.textContent = [next.artist, next.requesterName].filter(Boolean).join(" · ");
+    els.nextWho.textContent = [next.artist, next.requesterName, next.note ? `💬 ${next.note}` : ""].filter(Boolean).join(" · ");
   }
 
   function renderProgress() {
@@ -1178,6 +1596,8 @@
   async function init() {
     if (window.YiqiBlessing) window.YiqiBlessing.mount(document.getElementById("blessing"));
     applyPalette(null);
+    // r71 · 提前把 AMLL 逐字歌词引擎拉起来；加载完若已有同步歌词会自动接管（见 renderLyrics）
+    void amllEnsureLoading();
 
     // 歌词模式开关。
     // 优先级：URL 的 ?ly=1（手机首页点「歌词模式」进来）> sessionStorage > 默认关闭。
@@ -1247,6 +1667,13 @@
       lastKaraokeAt = now;
       if (!store.data) return;
       const position = currentPosition();
+      // r71 · AMLL 接管歌词时，这条循环只按帧喂时间与播放状态；
+      // 换句 / 滚动 / 逐字扫光全部由 AMLL 自己算，旧的填色与位移不再跑
+      if (amllState.active && amllState.player) {
+        amllTick(position);
+        updateStageMode();
+        return;
+      }
       // 换句也塞进这条循环：原来靠 400ms 定时器，最多要晚 0.4 秒才切句，
       // 长句看着就像「下一句都出来了，这句还没唱完」
       const active = store.lines.length ? activeLineIndex(position) : -1;
@@ -1271,6 +1698,7 @@
       renderLyrics(true);
       syncRowHeight();
       fitLyricLines();
+      if (amllState.active) { try { amllApplySettings(); } catch {} }
       fitTitle();
       if (store.activeLine >= 0 && !els.stage.classList.contains("is-nolyric")) {
         scrollLyrics(store.activeLine, currentPosition());

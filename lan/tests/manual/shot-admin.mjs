@@ -161,6 +161,11 @@ const loginInfo = await cdp.eval(`(async () => {
 })()`);
 console.log("登录：" + JSON.stringify(loginInfo));
 
+// THEME=light：切换纸白主题（admin.js 把选择存在 localStorage 的 yiqi-admin-theme）
+const THEME = process.env.THEME === "light" ? "light" : "";
+const SHOT = (name) => (THEME ? `${THEME}-${name}` : name);
+if (THEME) await cdp.eval(`localStorage.setItem('yiqi-admin-theme', 'light')`);
+
 for (const width of WIDTHS) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width, height: 1000, deviceScaleFactor: Number(process.env.DPR || 1), mobile: width < 700,
@@ -215,7 +220,7 @@ for (const width of WIDTHS) {
     })()`);
     if (!clicked) { console.log(`⚠ 找不到面板 ${panel}`); continue; }
     await sleep(500);
-    await cdp.shot(`${width}-${panel}.png`);
+    await cdp.shot(SHOT(`${width}-${panel}.png`));
   }
 
   if (process.env.CHECK) {
@@ -260,7 +265,7 @@ for (const width of WIDTHS) {
     await sleep(600);
     await cdp.eval(`document.querySelector('#confirmCancel')?.click()`);
     await sleep(300);
-    await cdp.shot(`${width}-pending.png`);
+    await cdp.shot(SHOT(`${width}-pending.png`));
     console.log("pending 截图已出：" + width);
   }
 

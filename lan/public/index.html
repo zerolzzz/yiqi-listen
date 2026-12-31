@@ -7,7 +7,7 @@
   <title>一起听 · 局域网点歌房</title>
   <link rel="icon" type="image/png" href="/yiqi-icon.png?v=20261127-r39">
   <link rel="stylesheet" href="/theme.css?v=20261101-monet1">
-  <link rel="stylesheet" href="/styles.css?v=20261127-n54">
+  <link rel="stylesheet" href="/styles.css?v=20261230-r79">
 </head>
 <body>
   <audio id="audio" autoplay></audio>
@@ -41,6 +41,7 @@
     <button class="active" data-tab="music">音乐搜索</button>
     <button data-tab="bilibili">bilibili</button>
     <button data-tab="personal">我的歌单</button>
+    <button data-tab="shared">共享歌单</button>
     <span class="chip-sep" aria-hidden="true"></span>
     <span class="chipbar-platforms" id="platforms">
       <button class="active" data-platform="all">全部</button>
@@ -117,6 +118,12 @@
       <p class="np-hint" id="playbackHint">歌曲将在主机扬声器播放</p>
       <button id="banCurrentUser" class="real-admin-only hidden np-ban-user">拉黑点播用户</button>
 
+      <!-- 点歌附言（选填）：跟着接下来点的歌一起进队列/正在播放，不填则与以前完全一样 -->
+      <div class="note-field">
+        <label for="queueNoteInput">点歌附言</label>
+        <input id="queueNoteInput" type="text" maxlength="40" autocomplete="off" placeholder="选填，最多 40 字：想对大家说的话，会跟着这首歌显示">
+      </div>
+
       <section class="tab-panel active" data-panel="music">
         <h2 class="sec-title">搜索结果</h2>
         <form class="n-search" id="musicSearchForm">
@@ -169,6 +176,17 @@
         </div>
         <p class="playlist-help">支持公开歌单分享文字或链接、平台 LX 导出的 JSON，也可以上传主机可播放的本地音频；新版酷狗或私密歌单受平台限制时请改用 JSON。</p>
         <div id="personalPlaylist" class="results empty-state">还没有收藏歌单</div>
+      </section>
+
+      <section class="tab-panel" data-panel="shared">
+        <div class="sec-head-row">
+          <h2 class="sec-title">房间共享歌单</h2>
+          <div class="playlist-actions">
+            <button id="refreshSharedPlaylists" class="outline" type="button">刷新</button>
+          </div>
+        </div>
+        <p class="sec-sub">红心歌曲、自建歌单、导入与收藏的歌单都在播放主机上，房间里的手机都能看到并直接点播</p>
+        <div id="sharedPlaylists" class="shared-playlists empty-state">正在读取房间共享歌单…</div>
       </section>
 
       <section class="tab-panel admin-card" data-panel="admin">
@@ -276,6 +294,7 @@
                   <span>自动播放<small>队列为空时随机播放热门歌曲</small></span>
                   <input id="autoPlayEnabled" type="checkbox" checked>
                 </label>
+                <label>自动播放来源<select id="autoPlaySource"></select></label>
                 <label class="switch-row">
                   <span>过滤 DJ / Remix<small>仅过滤系统自动播放候选</small></span>
                   <input id="excludeDjInAutoPlay" type="checkbox" checked>
@@ -331,6 +350,7 @@
           <b>共享点歌队列</b>
           <span><b id="queueCount">0</b> 首待播 · <span id="skipState">允许切歌</span></span>
         </div>
+        <div id="queueWait" class="queue-wait hidden" aria-live="polite"></div>
         <div class="q-foot"><button id="welcomeFold" type="button">收起欢迎横幅 ▾</button></div>
         <div id="queueList" class="queue-list empty-state">还没有人点歌</div>
       </section>
@@ -344,6 +364,7 @@
         <div><span class="kicker">ROOM CHAT</span><h2>聊天室</h2><p><span id="chatOnline">0</span> 人在线</p></div>
         <div class="chat-head-actions">
           <span class="status-pill"><span id="onlineCount">0</span> 在线</span>
+          <button id="renameButton" class="outline" type="button" title="修改我在房间里的昵称">改昵称</button>
           <button id="clearChatPanel" class="real-admin-only hidden outline chat-clear-button" type="button" title="清空聊天消息、图片和文件">一键清空</button>
           <button id="chatClose" class="chat-close" type="button" aria-label="关闭聊天室">×</button>
         </div>
@@ -373,8 +394,9 @@
       <button class="modal-close" id="closeJoin" type="button" aria-label="关闭加入窗口" onclick="document.getElementById('joinModal').classList.add('hidden')">×</button>
       <span class="modal-icon">♪</span>
       <h2>加入局域网点歌房</h2>
-      <p>进入房间后将直接显示你的 IP 地址</p>
+      <p>填个昵称让房间里的其他人认识你；不填则显示 IP 地址</p>
       <form id="joinForm" class="form-stack">
+        <input id="joinNickname" type="text" maxlength="16" autocomplete="nickname" placeholder="昵称（选填，最多 16 个字）" aria-label="昵称">
         <small id="joinStatus" class="join-status" aria-live="polite">正在进入房间…</small>
         <button id="joinSubmit" type="submit" autofocus>进入房间</button>
       </form>
@@ -448,7 +470,7 @@
     </form>
   </div>
 
-  <script src="/lyrics.js?v=20261122-l6"></script>
-  <script type="module" src="/app.js?v=20261127-l23"></script>
+  <script src="/lyrics.js?v=20261224-l7"></script>
+  <script type="module" src="/app.js?v=20261225-l26"></script>
 </body>
 </html>

@@ -11,7 +11,7 @@
  *   换来的是前端不需要做增量合并，逻辑最简单也最不容易错。
  * - 快照带 revision（单调递增），前端用它丢弃自己那次写入产生的回声事件。
  * - 单条 item 的 JSON 限制在 4KB 以内：item 是搜索结果的精简副本，正常几百字节，
- *   超限说明调用方塞了不该塞的东西。
+ *   超限说明调用方塞了不该塞的东西。「导入的歌单」一条含整张歌单的曲目，单独放宽到 1MB。
  */
 
 import { randomUUID } from "node:crypto";
@@ -23,10 +23,12 @@ const MAX_LISTS = 30;
 const MAX_LIST_SONGS = 2000;
 const MAX_NAME_LENGTH = 40;
 const MAX_ITEM_BYTES = 4096;
+/** 「导入的歌单」一条就是一整张歌单（含曲目列表），不能套用单曲的 4KB 上限。 */
+const MAX_ADDED_PLAYLIST_BYTES = 1024 * 1024;
 const MAX_KEY_LENGTH = 200;
 
 /** 单条记录的归一化：key 必填且长度受限，item 必须是带歌名的对象。 */
-export function normalizeEntry(raw, { withName = false } = {}) {
+export function normalizeEntry(raw, { withName = false, maxItemBytes = MAX_ITEM_BYTES } = {}) {
   if (!raw || typeof raw !== "object") return null;
   const key = String(raw.key || "").trim();
   if (!key || key.length > MAX_KEY_LENGTH) return null;
@@ -40,7 +42,7 @@ export function normalizeEntry(raw, { withName = false } = {}) {
   } catch {
     return null;
   }
-  if (Buffer.byteLength(itemJson) > MAX_ITEM_BYTES) return null;
+  if (Buffer.byteLength(itemJson) > maxItemBytes) return null;
   const entry = {
     key,
     item: JSON.parse(itemJson),
@@ -249,7 +251,9 @@ export function createLibrary(db, options = {}) {
 
     replaceAddedPlaylists(rawItems) {
       const entries = dedupe(
-        (Array.isArray(rawItems) ? rawItems : []).map((raw) => normalizeEntry(raw, { withName: true })),
+        (Array.isArray(rawItems) ? rawItems : []).map((raw) =>
+          normalizeEntry(raw, { withName: true, maxItemBytes: MAX_ADDED_PLAYLIST_BYTES }),
+        ),
         MAX_ADDED_PLAYLISTS,
       );
       transaction(() => {
@@ -361,4 +365,5 @@ export const LIBRARY_LIMITS = {
   MAX_LISTS,
   MAX_LIST_SONGS,
   MAX_NAME_LENGTH,
+  MAX_ADDED_PLAYLIST_BYTES,
 };

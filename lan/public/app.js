@@ -24,8 +24,27 @@ function randomId() {
   return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
 }
 
-const clientId = localStorage.getItem("yiqi-lan-client-id") || randomId();
-localStorage.setItem("yiqi-lan-client-id", clientId);
+const DEVICE_ID_KEY = "yiqi-lan-client-id";
+const MEMBER_ID_KEY = "yiqi-lan-member-id";
+let clientId = localStorage.getItem(DEVICE_ID_KEY) || randomId();
+localStorage.setItem(DEVICE_ID_KEY, clientId);
+// 公开成员 ID：服务端不再把设备标识 clientId 发给普通成员，队列/聊天里的「是不是我」
+// 用这个不透明的 memberId 判断。主机/管理员的完整状态里仍是原始标识，见 ownMemberId()。
+let memberId = localStorage.getItem(MEMBER_ID_KEY) || "";
+
+function regenerateClientId() {
+  clientId = randomId();
+  localStorage.setItem(DEVICE_ID_KEY, clientId);
+  memberId = "";
+  localStorage.removeItem(MEMBER_ID_KEY);
+}
+
+function rememberMemberId(value) {
+  const next = String(value || "").trim();
+  if (!next) return;
+  memberId = next;
+  localStorage.setItem(MEMBER_ID_KEY, memberId);
+}
 
 const pageUrl = new URL(location.href);
 let hostToken = pageUrl.searchParams.get("host") || sessionStorage.getItem("yiqi-lan-host-token") || "";
@@ -42,6 +61,16 @@ if (adminToken) isHost = true;
 let nickname = localStorage.getItem("yiqi-lan-nickname") || "";
 let role = adminToken ? "admin" : "user";
 let state = null;
+// 服务端时钟相对本机的偏差（serverTime - 本机 Date.now()）：手机时钟不准时，
+// 进度/歌词一律按服务端时间推算，别直接用本机时钟减 startedAt。
+let serverClockOffset = 0;
+function serverNow() {
+  return Date.now() + serverClockOffset;
+}
+function noteServerTime(nextState) {
+  const serverTime = Number(nextState?.serverTime) || 0;
+  if (serverTime > 0) serverClockOffset = serverTime - Date.now();
+}
 let adminState = { users: [], songs: [] };
 let selectedPlatform = "all";
 const SEARCH_PAGE_SIZE = 10;let musicResultItems = [];
@@ -168,16 +197,21 @@ async function api(path, options = {}, autoRejoined = false) {
     // 本地会话已失效（例如换过主机或数据目录）：清除并重新进入房间后重试一次
     userToken = "";
     adminToken = "";
+    memberId = "";
     localStorage.removeItem("yiqi-lan-user-token");
+    localStorage.removeItem(MEMBER_ID_KEY);
     sessionStorage.removeItem("yiqi-lan-admin-token");
     role = "user";
     isHost = Boolean(hostToken);
     try {
       await joinRoom(nickname || "", true);
+      // joinRoom 出错只写弹窗状态、不抛异常：拿不到新令牌时按失败处理，别带着空令牌重发请求
+      if (!authToken()) throw new Error("重新进入失败");
       return api(path, options, true);
     } catch {
       try {
         await joinRoom("", true);
+        if (!authToken()) throw new Error("重新进入失败");
         return api(path, options, true);
       } catch {
         // 重新进入失败：弹出加入房间窗口，让用户手动处理
@@ -185,7 +219,12 @@ async function api(path, options = {}, autoRejoined = false) {
       }
     }
   }
-  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(data.error || `请求失败 (${response.status})`);
+    error.code = data.code || "";
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -298,7 +337,8 @@ function coverUrlFor(item) {
     const artist = encodeURIComponent(item?.fallbackArtist || item?.artist || item?.singer || "");
     return `/api/cover/by-song?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&title=${title}&artist=${artist}`;
   }
-  return "";
+  // r79 · 歌曲没有封面 → 控制台设置的自定义默认专辑封面（没设置时为空串，界面回退到 ♪ 图标）
+  return String(state?.defaultCoverUrl || "");
 }
 
 function cleanPlaylistItem(item) {
@@ -348,6 +388,21 @@ function activePlaylist() {
 
 function adminClientId() {
   return `admin:${clientId}`;
+}
+
+/** 对照队列 requesterId / 聊天 clientId 判断「是不是我」用的标识。 */
+function ownMemberId() {
+  // 主机和管理员的状态帧里是原始 clientId（管理员自己的记录是 admin:<clientId>，
+  // 但 canUseAdmin() 已直接放行）；普通成员只拿到不透明的公开成员 ID。
+  return role === "admin" || isHost ? clientId : memberId;
+}
+
+async function ensureMemberId() {
+  if (memberId || role === "admin" || isHost || !userToken) return;
+  try {
+    const data = await api("/api/me");
+    rememberMemberId(data.memberId);
+  } catch { /* 下次入房响应会带上 */ }
 }
 
 function personalSongCount() {
@@ -417,7 +472,10 @@ function loadFavoriteSongs() {
 
 async function syncFavoritesFromServer() {
   try {
-    applyFavoriteSnapshot(await api("/api/library"));
+    const snapshot = await api("/api/library");
+    applyFavoriteSnapshot(snapshot);
+    // 同一份快照里还有房间共享歌单（主机收藏 / 自建 / 导入），顺手给「共享歌单」tab
+    applySharedLibrary(snapshot);
   } catch { /* 网络没回来就先用本地那份顶着 */ }
 }
 
@@ -604,6 +662,10 @@ function setPlaylistImportStatus(message, isError = false) {
 function showTab(name) {
   $$(".chipbar > button[data-tab], .tabs button").forEach((button) => button.classList.toggle("active", button.dataset.tab === name));
   $$("[data-panel]").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === name));
+  if (name === "shared") {
+    renderSharedPlaylists();
+    if (!sharedLibraryLoaded) void refreshSharedLibrary();
+  }
   if (name === "admin" && role === "admin") refreshAdminState();
 }
 
@@ -614,6 +676,8 @@ function updateIdentity() {
   // 主机/管理员已经有独立的状态胶囊；这个按钮在两种身份下点了也不会动作
   // （onclick 直接 return），不再重复显示一行“播放主机”
   els.identity.classList.toggle("hidden", isHost || role === "admin");
+  const renameButton = $("#renameButton");
+  if (renameButton) renameButton.classList.toggle("hidden", isHost || role === "admin");
   $$(".host-only").forEach((node) => node.classList.toggle("hidden", !isHost));
   $$(".admin-only").forEach((node) => node.classList.toggle("hidden", !canUseAdmin()));
   $$(".real-admin-only").forEach((node) => node.classList.toggle("hidden", role !== "admin"));
@@ -654,6 +718,7 @@ async function establishHost() {
     nickname = data.nickname;
     localStorage.setItem("yiqi-lan-user-token", userToken);
     localStorage.setItem("yiqi-lan-nickname", nickname);
+    rememberMemberId(data.memberId);
     $("#joinModal").classList.add("hidden");
     updateIdentity();
     return true;
@@ -769,11 +834,11 @@ function renderState(nextState) {
 
   const current = state.playback.current;
   if (current) {
-    els.currentSource.textContent = current.type === "bilibili"
+    els.currentSource.textContent = (current.type === "bilibili"
       ? "bilibili 音频"
       : current.requesterId === "__popular__"
         ? `${current.sourceName || "音乐"} · 热门随机播放`
-        : `${current.sourceName || "音乐"} · ${current.requesterName || "用户"}点播`;
+        : `${current.sourceName || "音乐"} · ${current.requesterName || "用户"}点播`) + (current.note ? ` · 💬 ${current.note}` : "");
     els.currentTitle.textContent = current.title;
     els.currentArtist.textContent = playbackMetaLine(current);
     renderCover(current);
@@ -969,7 +1034,7 @@ function renderPlaybackProgress() {
   const playback = state.playback;
   let position = Number(playback.position) || 0;
   if (playback.status === "playing" && playback.startedAt) {
-    position = Math.max(position, (Date.now() - playback.startedAt) / 1000);
+    position = Math.max(position, (serverNow() - Number(playback.startedAt)) / 1000);
   }
   const duration = Number(playback.duration) || 0;
   // 拖动中（以及松手后等回包的这一小段）不用服务端的位置，
@@ -998,6 +1063,7 @@ function renderPlaybackProgress() {
   els.hostPlay.classList.remove("bili-ready");
   els.hostPlay.disabled = false;
   els.hostPlay.textContent = audio.paused ? "▶" : "Ⅱ";
+  renderQueueWait();
 }
 
 /* 歌词解析已抽到共享模块 /lyrics.js（tv.js / app.js / 单测共用），
@@ -1116,7 +1182,65 @@ function renderLyricPeek(position) {
   track.style.transform = `translateY(${offset}px)`;
 }
 
+/** 队列里没有时长信息时，按一首歌 3.5 分钟粗估，避免出现「约 0 分钟」。 */
+const DEFAULT_TRACK_SECONDS = 210;
+
+/** 「轮到我了吗」要比对的本人标识：管理员用 admin:<设备标识> 点歌，主机用设备标识，普通成员用公开成员 ID。 */
+function queueWaitMineIds() {
+  if (role === "admin") return [adminClientId(), clientId];
+  if (isHost) return [clientId];
+  return memberId ? [memberId] : [];
+}
+
+/** 估算「我还要等多久」：当前这首剩下的时间 + 排在我第一首歌前面的所有歌曲时长。 */
+function queueWaitInfo() {
+  if (!state) return null;
+  const mineIds = queueWaitMineIds();
+  if (!mineIds.length) return null;
+  const isMine = (id) => mineIds.includes(String(id || ""));
+  const current = state.playback?.current;
+  const playback = state.playback || {};
+  if (current && isMine(current.requesterId)) {
+    return { mine: true, text: `正在播放你点的《${current.title}》` };
+  }
+  const queue = state.queue || [];
+  const index = queue.findIndex((row) => isMine(row.requesterId));
+  if (index < 0) return null;
+  let seconds = 0;
+  if (current) {
+    const duration = Number(playback.duration) || parseDurationSeconds(current.duration) || DEFAULT_TRACK_SECONDS;
+    let position = Number(playback.position) || 0;
+    if (playback.status === "playing" && playback.startedAt) {
+      position = Math.max(position, (serverNow() - Number(playback.startedAt)) / 1000);
+    }
+    seconds += Math.max(0, duration - position);
+  }
+  for (let i = 0; i < index; i += 1) {
+    seconds += parseDurationSeconds(queue[i]?.duration) || DEFAULT_TRACK_SECONDS;
+  }
+  const title = queue[index].title || "下一首";
+  if (!current) return { mine: false, text: `马上轮到你：《${title}》` };
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return { mine: false, text: `约 ${minutes} 分钟后轮到你：《${title}》` };
+}
+
+function renderQueueWait() {
+  const el = $("#queueWait");
+  if (!el) return;
+  const info = queueWaitInfo();
+  if (!info) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    el.classList.remove("is-now");
+    return;
+  }
+  el.textContent = info.mine ? `🎤 ${info.text}` : `⏳ ${info.text}`;
+  el.classList.remove("hidden");
+  el.classList.toggle("is-now", Boolean(info.mine));
+}
+
 function renderQueue() {
+  renderQueueWait();
   const items = state?.queue || [];
   if (!items.length) {
     els.queueList.className = "queue-list empty-state";
@@ -1130,10 +1254,10 @@ function renderQueue() {
     row.className = `queue-row ${item.pinned ? "pinned" : ""} ${canUseAdmin() ? "admin-visible" : ""}`;
     // 只能删自己的歌（管理员/主机可代删）——与服务端 DELETE /api/queue/:id 的校验一致。
     // 不给自己没权限的按钮，避免点了才弹 403 的挫败感。
-    const canRemove = canUseAdmin() || item.requesterId === clientId;
+    const canRemove = canUseAdmin() || item.requesterId === ownMemberId();
     row.innerHTML = `
       <span class="queue-number">${item.pinned ? "📌" : index + 1}</span>
-      <div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.artist)} · ${escapeHtml(item.requesterName)}点播</span></div>
+      <div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.artist)} · ${escapeHtml(item.requesterName)}点播</span>${item.note ? `<span class="queue-note">💬 ${escapeHtml(item.note)}</span>` : ""}</div>
       <div class="queue-actions">
         ${canRemove ? `<button class="remove" title="删除">×</button>` : ""}
         ${canUseAdmin() ? `
@@ -1199,7 +1323,7 @@ function renderChat() {
   // 用户往上翻历史消息时不要每次都把他拽回底部（手机上看起来就是「乱跳」）
   const nearBottom = els.chatList.scrollHeight - els.chatList.scrollTop - els.chatList.clientHeight < 80;
   els.chatList.innerHTML = messages.map((message) => {
-    const canDelete = canUseAdmin() || (!message.recalled && message.clientId === clientId);
+    const canDelete = canUseAdmin() || (!message.recalled && message.clientId === ownMemberId());
     const action = canUseAdmin() ? "删除" : "撤回";
     const content = message.recalled
       ? `<p class="chat-recalled">${escapeHtml(message.nickname)} 撤回了一条消息</p>`
@@ -1233,12 +1357,20 @@ function canEnqueueNow() {
   return state?.allowEnqueue !== false || canUseAdmin() || isHost;
 }
 
-async function enqueue(item) {
+async function enqueue(item, { playNext = false } = {}) {
   if (!canEnqueueNow()) return toast("管理员已关闭点歌，现在只有管理员和播放主机可以点歌");
   if (!(await ensureJoined())) return;
   try {
-    await api("/api/queue", { method: "POST", body: JSON.stringify({ item }) });
-    toast(`《${item.title}》已加入共享队列`);
+    // 「点播」= 插到下一首播放（服务端 position:"next"）；「加入队列」= 排到队尾
+    const note = currentQueueNote();
+    const payload = playNext ? { item, position: "next" } : { item };
+    if (note) payload.note = note;
+    await api("/api/queue", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    toast(playNext ? `《${item.title}》将在下一首播放` : `《${item.title}》已加入共享队列`);
+    if (note) clearQueueNote();
     showTab("music");
   } catch (error) {
     toast(error.message);
@@ -1250,8 +1382,12 @@ async function enqueuePlaylist(items) {
   if (!(await ensureJoined())) return;
   if (!items.length) return toast("当前歌单没有歌曲");
   try {
-    const data = await api("/api/queue/bulk", { method: "POST", body: JSON.stringify({ items: items.slice(0, MAX_PERSONAL_SONGS) }) });
-    toast(`已将 ${data.added} 首歌曲加入共享队列${data.skipped ? `，跳过 ${data.skipped} 首` : ""}`);
+    const note = currentQueueNote();
+    const payload = { items: items.slice(0, MAX_PERSONAL_SONGS) };
+    if (note) payload.note = note;
+    const data = await api("/api/queue/bulk", { method: "POST", body: JSON.stringify(payload) });
+    toast(`已将 ${data.added} 首歌曲加入共享队列${data.skipped ? `，跳过 ${data.skipped} 首` : ""}${data.limitHit ? "（已达每人排队上限）" : ""}`);
+    if (note) clearQueueNote();
     showTab("music");
   } catch (error) {
     toast(error.message);
@@ -1302,6 +1438,25 @@ async function adminAction(path, options, success = "设置已更新") {
   }
 }
 
+/** 经典控制台里的「自动播放来源」下拉：热门榜单 / 红心歌曲 / 各张自建歌单 */
+function renderAutoPlaySourceSelect(autoPlay) {
+  const select = $("#autoPlaySource");
+  if (!select) return;
+  const current = String(autoPlay?.autoPlaySource || "hot");
+  const likedCount = Number(adminState?.autoPlayLikedCount) || 0;
+  const playlists = Array.isArray(adminState?.autoPlayPlaylists) ? adminState.autoPlayPlaylists : [];
+  const options = [
+    ["hot", "热门榜单随机（默认）"],
+    ["liked", `红心歌曲（${likedCount} 首）`],
+    ...playlists.map((list) => [`list:${list.id}`, `自建歌单：${list.name}（${Number(list.count) || 0} 首）`]),
+  ];
+  if (!options.some(([value]) => value === current)) options.push([current, "已失效的来源（将回退热门）"]);
+  select.innerHTML = options
+    .map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`)
+    .join("");
+  select.value = current;
+}
+
 async function refreshAdminState() {
   if (!canUseAdmin()) return;
   try {
@@ -1324,6 +1479,7 @@ async function refreshAdminState() {
     const editingAutoPlay = document.activeElement instanceof Element && document.activeElement.closest(".autoplay-settings");
     if (!editingAutoPlay) {
       $("#autoPlayEnabled").checked = autoPlay.autoPlayEnabled !== false;
+      renderAutoPlaySourceSelect(autoPlay);
       $("#excludeDjInAutoPlay").checked = autoPlay.excludeDjInAutoPlay !== false;
       $("#excludeNoisyInAutoPlay").checked = autoPlay.excludeNoisyInAutoPlay !== false;
       $("#preferChineseInAutoPlay").checked = autoPlay.preferChineseInAutoPlay !== false;
@@ -1420,9 +1576,9 @@ function renderMusicResults(songs, requestedPage = 1) {
     const row = document.createElement("article");
     row.className = "result-row";
     const favored = isFavorite(item);
-    row.innerHTML = `${thumb(item)}<div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.artist)} · ${escapeHtml(item.album || item.sourceName)}</span></div><div class="row-acts"><button class="favorite ${favored ? "active" : ""}" title="${favored ? "取消我的最爱" : "我的最爱"}" aria-label="${favored ? "取消我的最爱" : "我的最爱"}">${favored ? "♥" : "♡"}</button><button class="add" title="${canQueue ? "加入队列" : queueHint}"${canQueue ? "" : " disabled"}>加入队列</button><button class="play-now" title="${canQueue ? "立即点播" : queueHint}"${canQueue ? "" : " disabled"}>点播</button></div>`;
+    row.innerHTML = `${thumb(item)}<div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.artist)} · ${escapeHtml(item.album || item.sourceName)}</span></div><div class="row-acts"><button class="favorite ${favored ? "active" : ""}" title="${favored ? "取消我的最爱" : "我的最爱"}" aria-label="${favored ? "取消我的最爱" : "我的最爱"}">${favored ? "♥" : "♡"}</button><button class="add" title="${canQueue ? "加入队列" : queueHint}"${canQueue ? "" : " disabled"}>加入队列</button><button class="play-now" title="${canQueue ? "下一首播放" : queueHint}"${canQueue ? "" : " disabled"}>点播</button></div>`;
     row.querySelector(".favorite").onclick = () => toggleFavorite(item);
-    row.querySelector(".play-now").onclick = () => enqueue(item);
+    row.querySelector(".play-now").onclick = () => enqueue(item, { playNext: true });
     row.querySelector(".add").onclick = () => enqueue(item);
     container.append(row);
   });
@@ -1552,6 +1708,239 @@ function renderPersonalPlaylist(requestedPage = personalPlaylistPage) {
   }, PERSONAL_PLAYLIST_PAGE_SIZE, "私人歌单页码");
 }
 
+/* ---------- 房间共享歌单（手机点歌页） ----------
+   红心歌曲、自建歌单、导入/收藏的歌单都存在主机 sqlite 的曲库里。
+   以前手机上只能在「我的歌单」里看本机 localStorage 的私人歌单，
+   主机那边收藏的歌单完全看不到；这里直接列出共享曲库并可以点播。 */
+const SHARED_TRACK_PREVIEW = 50;
+let sharedLibrary = { revision: 0, liked: [], favPlaylists: [], addedPlaylists: [], lists: [] };
+let sharedLibraryLoaded = false;
+let sharedLibraryRevision = 0;
+let sharedExpandedKey = "";
+const sharedPlaylistCache = new Map();      // 收藏歌单的曲目缓存：key -> { items, failed? }
+const sharedPlaylistRequests = new Map();   // key -> Promise<items[]>，避免重复请求
+
+function sharedTabVisible() {
+  return Boolean($('[data-panel="shared"]')?.classList.contains("active"));
+}
+
+function applySharedLibrary(snapshot, force = false) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  const revision = Number(snapshot.revision) || 0;
+  // revision 单调递增（空库初值为 0）：比已应用的旧就丢弃，慢响应别把新状态盖回空库
+  if (!force && sharedLibraryLoaded && revision < sharedLibraryRevision) return;
+  sharedLibraryRevision = Math.max(sharedLibraryRevision, revision);
+  sharedLibrary = {
+    revision,
+    liked: Array.isArray(snapshot.liked) ? snapshot.liked : [],
+    favPlaylists: Array.isArray(snapshot.favPlaylists) ? snapshot.favPlaylists : [],
+    addedPlaylists: Array.isArray(snapshot.addedPlaylists) ? snapshot.addedPlaylists : [],
+    lists: Array.isArray(snapshot.lists) ? snapshot.lists : [],
+  };
+  sharedLibraryLoaded = true;
+  if (sharedTabVisible()) renderSharedPlaylists();
+}
+
+async function refreshSharedLibrary() {
+  const startedRevision = sharedLibraryRevision;
+  try {
+    const snapshot = await api("/api/library");
+    const revision = Number(snapshot?.revision) || 0;
+    // 在途期间 SSE 又推进了 revision：这份响应已经旧了，别覆盖新数据
+    // （数据目录重置回 revision 0 时，点刷新时 startedRevision 已等于最新值，会正常应用）
+    if (sharedLibraryLoaded && sharedLibraryRevision > startedRevision && revision < sharedLibraryRevision) return true;
+    applySharedLibrary(snapshot, true);
+    return true;
+  } catch (error) {
+    if (!sharedLibraryLoaded) {
+      const container = $("#sharedPlaylists");
+      if (container) {
+        container.className = "shared-playlists empty-state";
+        container.textContent = `读取房间共享歌单失败：${error.message}`;
+      }
+    }
+    return false;
+  }
+}
+
+/** 曲库快照整理成共享歌单卡片：红心 / 自建 / 导入的曲目都在快照里，收藏歌单按需拉详情。 */
+function sharedPlaylistCards() {
+  const lib = sharedLibrary;
+  const cards = [];
+  const likedItems = lib.liked.flatMap((entry) => cleanPlaylistItem(entry?.item) || []);
+  cards.push({ id: "liked", kind: "liked", name: "红心歌曲", badge: "红心", items: likedItems, count: likedItems.length });
+  for (const list of lib.lists) {
+    const items = (Array.isArray(list.songs) ? list.songs : []).flatMap((entry) => cleanPlaylistItem(entry?.item) || []);
+    cards.push({ id: `list:${list.id}`, kind: "list", name: list.name || "自建歌单", badge: "自建", items, count: items.length });
+  }
+  for (const entry of lib.addedPlaylists) {
+    const record = entry?.item && typeof entry.item === "object" ? entry.item : {};
+    const items = (Array.isArray(record.songs) ? record.songs : []).flatMap((song) => cleanPlaylistItem(song) || []);
+    cards.push({ id: `add:${entry.key}`, kind: "added", name: entry.name || record.name || "导入的歌单", badge: "导入", items, count: items.length });
+  }
+  for (const entry of lib.favPlaylists) {
+    const record = entry?.item && typeof entry.item === "object" ? entry.item : {};
+    const cached = sharedPlaylistCache.get(entry.key);
+    cards.push({
+      id: `fav:${entry.key}`,
+      kind: "fav",
+      key: entry.key,
+      name: entry.name || record.name || "收藏歌单",
+      badge: "收藏",
+      platform: String(record.platformName || record.platform || entry.platform || ""),
+      items: cached?.items || [],
+      count: cached ? cached.items.length : (Number(record.trackCount) || 0),
+      lazy: true,
+    });
+  }
+  return cards;
+}
+
+function loadSharedFavPlaylist(card, { quiet = false } = {}) {
+  if (sharedPlaylistRequests.has(card.key)) return sharedPlaylistRequests.get(card.key);
+  const request = (async () => {
+    try {
+      const key = String(card.key || "");
+      let songs;
+      if (key.startsWith("chart:")) {
+        const detail = await api(`/api/chart/playlist/${encodeURIComponent(key.slice(6))}`);
+        songs = detail?.songs;
+      } else if (key.startsWith("add:")) {
+        // 自己导入的歌单整张存在曲库快照里，直接取；它没有对应的社区歌单详情接口
+        const entry = sharedLibrary.addedPlaylists.find((item) => item?.key === key);
+        const record = entry?.item && typeof entry.item === "object" ? entry.item : {};
+        songs = Array.isArray(record.songs) ? record.songs : [];
+      } else {
+        const detail = await api(`/api/community/playlist/${encodeURIComponent(key)}`);
+        songs = detail?.songs;
+      }
+      const items = (Array.isArray(songs) ? songs : []).flatMap((song) => cleanPlaylistItem(song) || []);
+      sharedPlaylistCache.set(card.key, { items });
+      return items;
+    } catch (error) {
+      sharedPlaylistCache.set(card.key, { items: [], failed: true });
+      if (!quiet) toast(`读取歌单曲目失败：${error.message}`);
+      return [];
+    } finally {
+      sharedPlaylistRequests.delete(card.key);
+      if (sharedTabVisible()) renderSharedPlaylists();
+    }
+  })();
+  sharedPlaylistRequests.set(card.key, request);
+  if (sharedTabVisible()) renderSharedPlaylists();
+  return request;
+}
+
+async function enqueueSharedCard(card, shuffled = false) {
+  if (!canEnqueueNow()) return toast("管理员已关闭点歌，现在只有管理员和播放主机可以点歌");
+  let items = card.items;
+  if (card.lazy) {
+    const cached = sharedPlaylistCache.get(card.key);
+    if (cached?.failed) sharedPlaylistCache.delete(card.key);
+    items = cached && !cached.failed ? cached.items : await loadSharedFavPlaylist(card, { quiet: true });
+  }
+  if (!items?.length) return toast(card.lazy ? "这张歌单暂时读不到曲目" : "这个歌单还是空的");
+  await enqueuePlaylist(shuffled ? shuffleItems(items) : items);
+}
+
+function renderSharedPlaylists() {
+  const container = $("#sharedPlaylists");
+  if (!container) return;
+  if (!sharedLibraryLoaded) {
+    container.className = "shared-playlists empty-state";
+    container.textContent = "正在读取房间共享歌单…";
+    return;
+  }
+  const cards = sharedPlaylistCards();
+  const canQueue = canEnqueueNow();
+  container.className = cards.length ? "shared-playlists" : "shared-playlists empty-state";
+  container.innerHTML = "";
+  if (!cards.length) {
+    container.innerHTML = "<strong>房间里还没有共享歌单</strong><span>在播放主机上收藏红心歌曲、建自建歌单或导入歌单后，这里就能用手机直接点播</span>";
+    return;
+  }
+  for (const card of cards) {
+    const expanded = sharedExpandedKey === card.id;
+    const cached = card.lazy ? sharedPlaylistCache.get(card.key) : null;
+    const loading = card.lazy && sharedPlaylistRequests.has(card.key);
+    const items = card.lazy ? (cached?.items || []) : card.items;
+    const hasItems = items.length > 0;
+    const displayCount = card.lazy && !cached ? card.count : items.length;
+    // 收藏歌单还没拉过曲目：按钮照常可点，点了先拉详情再入队
+    const actionsDisabled = !canQueue || (!card.lazy && !hasItems);
+    let tracksHtml = "";
+    if (expanded) {
+      if (card.lazy && !cached) {
+        tracksHtml = `<div class="shared-note">${loading ? "正在读取曲目…" : "正在准备曲目…"}</div>`;
+      } else if (!hasItems) {
+        tracksHtml = `<div class="shared-note">${cached?.failed ? "这张歌单暂时读不到曲目，收起后再展开可重试" : "这个歌单还是空的"}</div>`;
+      } else {
+        const preview = items.slice(0, SHARED_TRACK_PREVIEW);
+        tracksHtml = preview.map((item, index) => `
+          <div class="shared-row">
+            <div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.artist || "未知歌手")}${item.sourceName ? ` · ${escapeHtml(item.sourceName)}` : ""}</span></div>
+            <button class="shared-play" type="button" data-index="${index}" title="${canQueue ? "加入共享队列" : "管理员已关闭点歌"}"${canQueue ? "" : " disabled"}>▶</button>
+          </div>`).join("")
+          + (items.length > preview.length
+            ? `<div class="shared-note">这里只显示前 ${SHARED_TRACK_PREVIEW} 首，「全部点播」会点上整张歌单（受每人排队上限约束）</div>`
+            : "");
+      }
+    }
+    const element = document.createElement("article");
+    element.className = `shared-card${expanded ? " is-open" : ""}`;
+    element.innerHTML = `
+      <div class="shared-head">
+        <div class="shared-title">
+          <span class="shared-badge">${escapeHtml(card.badge)}</span>
+          <strong>${escapeHtml(card.name)}</strong>
+          <small>${displayCount ? `${displayCount} 首` : ""}${card.platform ? ` · ${escapeHtml(card.platform)}` : ""}</small>
+        </div>
+        <div class="shared-acts">
+          <button class="outline primary-soft" type="button" data-act="play"${actionsDisabled ? " disabled" : ""}>全部点播</button>
+          <button class="outline primary-soft" type="button" data-act="shuffle"${actionsDisabled ? " disabled" : ""}>随机</button>
+          <button class="outline" type="button" data-act="toggle">${expanded ? "收起" : "曲目"}</button>
+        </div>
+      </div>
+      ${expanded ? `<div class="shared-tracks">${tracksHtml}</div>` : ""}`;
+    element.querySelector('[data-act="play"]').onclick = () => void enqueueSharedCard(card, false);
+    element.querySelector('[data-act="shuffle"]').onclick = () => void enqueueSharedCard(card, true);
+    element.querySelector('[data-act="toggle"]').onclick = () => {
+      if (expanded) {
+        sharedExpandedKey = "";
+        renderSharedPlaylists();
+        return;
+      }
+      sharedExpandedKey = card.id;
+      if (card.lazy) {
+        const current = sharedPlaylistCache.get(card.key);
+        if (current?.failed) sharedPlaylistCache.delete(card.key);
+        if (!sharedPlaylistCache.has(card.key)) {
+          renderSharedPlaylists();
+          void loadSharedFavPlaylist(card);
+          return;
+        }
+      }
+      renderSharedPlaylists();
+    };
+    element.querySelectorAll(".shared-play").forEach((button) => {
+      button.onclick = () => {
+        const item = items[Number(button.dataset.index)];
+        if (item) void enqueue(item);
+      };
+    });
+    container.append(element);
+  }
+}
+
+$("#refreshSharedPlaylists").onclick = async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  const ok = await refreshSharedLibrary();
+  button.disabled = false;
+  if (ok) renderSharedPlaylists();
+  toast(ok ? "房间共享歌单已刷新" : "刷新房间共享歌单失败");
+};
+
 function activateLxSource(code, name, filename, persist = true) {
   lxWorker?.terminate();
   lxPending.forEach(({ reject }) => reject(new Error("音源已重新加载")));
@@ -1622,6 +2011,12 @@ async function loadServerSource(revision) {
     if (data.code) activateLxSource(data.code, data.name || "管理员音源", "room-source.js", false);
     lastServerSourceRevision = Number(data.revision) || revision || 0;
   } catch (error) {
+    if (error?.code === "no-source" || error?.status === 404) {
+      // 房间当前没有导入音源（可能刚把最后一个删掉）：不是错误，记住版本号别再反复请求
+      lxServerMode = false;
+      lastServerSourceRevision = Math.max(Number(revision) || 0, Number(state?.sourceRevision) || 0);
+      return;
+    }
     lastServerSourceRevision = Math.max(0, revision - 1);
     toast(`共享音源读取失败：${error.message}`);
   }
@@ -1645,12 +2040,12 @@ async function ensureSourceReady() {
   return Boolean(lxWorker || lxServerMode);
 }
 
-function requestMusicUrlOnce(item, source, excludeSourceIds = []) {
+function requestMusicUrlOnce(item, source, excludeSourceIds = [], signal) {
   // 服务端解析优先：服务端会跟随 302 把跳转接口换成真实音频直链，
   // 浏览器里的 worker 只能拿到跳转接口，<audio> 播不了（旧版"导入音源无法播放"就是这个）
   if (lxServerMode || lxWorker) {
-    return requestMusicUrlServer(item, source, excludeSourceIds).catch((error) => {
-      if (!lxWorker) throw error;
+    return requestMusicUrlServer(item, source, excludeSourceIds, signal).catch((error) => {
+      if (!lxWorker || signal?.aborted) throw error;
       return requestMusicUrlInWorker(item, source).then((url) => ({ url, sourceId: "", previewOnly: false }));
     });
   }
@@ -1683,7 +2078,7 @@ function requestMusicUrlInWorker(item, source) {
   });
 }
 
-async function requestMusicUrlServer(item, source, excludeSourceIds = []) {
+async function requestMusicUrlServer(item, source, excludeSourceIds = [], signal) {
   // 服务端支持 max（自动取音源能给的最高音质），不依赖浏览器里加载的平台声明
   const requested = String((state && state.playbackQuality) || "max");
   const qualitys = lxSources[source]?.qualitys || [];
@@ -1702,6 +2097,7 @@ async function requestMusicUrlServer(item, source, excludeSourceIds = []) {
   const data = await api("/api/music-url", {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
   if (!data.url) throw new Error(data.error || "音源解析失败");
   if (data.switched) toast(`默认音源不可用，已自动切换到「${data.sourceName || "备用音源"}」`);
@@ -1718,7 +2114,7 @@ async function requestMusicUrlServer(item, source, excludeSourceIds = []) {
  * （周杰伦《落泪情绪零碎》就是典型：有没有翻唱进来全看哪个平台先返回）。
  * 现在判定逻辑收在 playback-utils 的 pickBestMusicMatch 里，有单测覆盖。
  */
-async function searchFallbackMusic(item, source) {
+async function searchFallbackMusic(item, source, signal) {
   if (!["tx", "wy", "kw", "kg", "mg"].includes(source)) return null;
   const queries = [`${item.title || ""} ${item.artist || ""}`.trim(), item.title];
   const pool = [];
@@ -1726,14 +2122,20 @@ async function searchFallbackMusic(item, source) {
     if (!query) continue;
     if (pickBestMusicMatch(item, pool)) break;      // 已经有可信候选，不用再搜第二轮
     try {
-      const data = await api(`/api/search?q=${encodeURIComponent(query)}&platform=${encodeURIComponent(source)}`);
+      const data = await api(`/api/search?q=${encodeURIComponent(query)}&platform=${encodeURIComponent(source)}`, signal ? { signal } : {});
       if (Array.isArray(data.songs)) pool.push(...data.songs);
-    } catch { /* 这个平台搜不动就当它没有候选 */ }
+    } catch { /* 这个平台搜不动就当它没有候选（被取消的也一样） */ }
+    if (signal?.aborted) return null;
   }
   return pickBestMusicMatch(item, pool)?.song || null;
 }
 
-async function requestMusicUrl(item, excludedSources = new Set(), rejectedSourceIds = new Set()) {
+/**
+ * 解析播放地址：先试原平台；原平台不行就同时去其他平台搜同曲并解析，谁先成功用谁。
+ * 以前一个平台一个平台顺序试，每个失败都白等一次解析超时，一首没源的歌能卡二十多秒才跳过。
+ * `triedSources` 会原地记下试过的平台，换源重试时不把同样的平台再等一遍。
+ */
+async function requestMusicUrl(item, triedSources = new Set(), rejectedSourceIds = new Set()) {
   // 刷新页面后的第一首歌：等音源信息到位再解析，否则会被误判成「没有音源」
   if (!lxWorker && !lxServerMode) await ensureSourceReady();
   if (!lxWorker && !lxServerMode) throw new Error("主机尚未导入 LX 音源");
@@ -1744,38 +2146,81 @@ async function requestMusicUrl(item, excludedSources = new Set(), rejectedSource
   // 浏览器里没拿到平台声明时也放行：服务端音源库会按自己的声明逐个尝试
   const availableSources = declaredSources.length ? declaredSources : ["tx", "wy", "kw", "kg", "mg"];
   const sources = [originalSource, ...availableSources].filter((source, index, values) => source
-    && (!autoPopular || source !== "mg") && !excludedSources.has(source) && values.indexOf(source) === index).slice(0, 5);
+    && (!autoPopular || source !== "mg") && !triedSources.has(source) && values.indexOf(source) === index).slice(0, 5);
   if (!sources.length) throw new Error("音源没有可用平台");
   const rejected = [...rejectedSourceIds];
   const errors = [];
-  for (const source of sources) {
+  const attemptSource = async (source, signal) => {
+    triedSources.add(source);
     const isFallback = source !== originalSource;
-    const candidate = isFallback ? await searchFallbackMusic(item, source) : item;
+    const candidate = isFallback ? await searchFallbackMusic(item, source, signal) : item;
+    if (signal?.aborted) { triedSources.delete(source); return null; }
     if (!candidate) {
       // 以前这里直接 continue，歌被换成翻唱也不留痕迹；现在把原因记下来
       if (isFallback) errors.push(`${source}: 没找到原唱版本（同名翻唱不采用）`);
-      continue;
+      return null;
     }
     try {
-      const resolved = await requestMusicUrlOnce(candidate, source, rejected);
+      const resolved = await requestMusicUrlOnce(candidate, source, rejected, signal);
       const url = String(resolved.url || "");
       // 预取命中时服务端回的是 /api/audio/<key>（本地文件），不是外网直链
       if (!/^(?:https?:\/\/|\/api\/audio\/)/i.test(url)) throw new Error("音源返回的播放地址无效");
-      if (isFallback) {
-        const label = `${candidate.title || item.title}${candidate.artist ? " · " + candidate.artist : ""}`;
-        toast(`已换到其他平台：${label}`);
-      }
-      return { url, source, candidate, sourceId: resolved.sourceId || "", previewOnly: Boolean(resolved.previewOnly) };
+      return { url, source, candidate, sourceId: resolved.sourceId || "", previewOnly: Boolean(resolved.previewOnly), isFallback };
     } catch (error) {
+      if (signal?.aborted) { triedSources.delete(source); return null; }
       errors.push(`${source}: ${error.message}`);
-      if (errors.length === 1 && sources.length > 1) toast("当前平台无法播放，正在自动换源…");
+      return null;
     }
-  }
+  };
+  const finish = (hit) => {
+    if (hit.isFallback) {
+      const label = `${hit.candidate.title || item.title}${hit.candidate.artist ? " · " + hit.candidate.artist : ""}`;
+      toast(`已换到其他平台：${label}`);
+    }
+    return { url: hit.url, source: hit.source, candidate: hit.candidate, sourceId: hit.sourceId || "", previewOnly: Boolean(hit.previewOnly) };
+  };
   // 全线失败时把「只有翻唱」和「真的放不出来」区分开，否则用户只会看到一句莫名的报错
-  const onlyCoverFound = errors.length > 0 && errors.every((entry) => entry.includes("没找到原唱版本"));
-  throw new Error(onlyCoverFound
-    ? "其他平台只搜到翻唱版本，已跳过这首歌（避免放成翻唱）"
-    : (errors.at(-1) || "所有可用音源都无法播放这首歌"));
+  const failAll = () => {
+    const onlyCoverFound = errors.length > 0 && errors.every((entry) => entry.includes("没找到原唱版本"));
+    throw new Error(onlyCoverFound
+      ? "其他平台只搜到翻唱版本，已跳过这首歌（避免放成翻唱）"
+      : (errors.at(-1) || "所有可用音源都无法播放这首歌"));
+  };
+  // 原平台先单独试：能直接解析就不用惊动别的平台
+  const fallbackSources = sources.filter((source) => source !== originalSource);
+  if (sources.includes(originalSource)) {
+    const first = await attemptSource(originalSource);
+    if (first) return finish(first);
+    if (fallbackSources.length) toast("当前平台无法播放，正在自动换源…");
+  }
+  if (!fallbackSources.length) failAll();
+  // 其余平台同时搜+解析，第一个成功的直接用，其余请求立刻取消
+  const winner = await new Promise((resolve) => {
+    let pending = fallbackSources.length;
+    let settled = false;
+    const controllers = new Map();
+    const done = (hit) => {
+      if (settled) return;
+      if (hit) {
+        settled = true;
+        for (const [source, controller] of controllers) {
+          if (source === hit.source) continue;
+          try { controller.abort(); } catch { /* 已经结束的请求不用管 */ }
+        }
+        resolve(hit);
+        return;
+      }
+      pending -= 1;
+      if (pending <= 0) { settled = true; resolve(null); }
+    };
+    for (const source of fallbackSources) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      if (controller) controllers.set(source, controller);
+      attemptSource(source, controller?.signal).then(done, () => done(null));
+    }
+  });
+  if (winner) return finish(winner);
+  failAll();
 }
 
 function waitForAudioMetadata(timeoutMs = 8000) {
@@ -1796,30 +2241,52 @@ function waitForAudioMetadata(timeoutMs = 8000) {
 }
 
 async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
-  const excludedSources = new Set(previewRejectedSources);
+  // triedSources：本次已经试过（失败或播不了）的平台，以及历史上只给试听的平台
+  const triedSources = new Set(previewRejectedSources);
   // 试听换源先换「音源脚本」，不是换平台：VIP 曲目常常是某一个脚本只给 30 秒试听，
   // 以前直接把整个平台拉黑 → 第一遍点歌整首跳过，第二遍（别的脚本已缓存）才播得出来。
   const rejectedSourceIds = new Set();
   let previewRetries = 0;
+  let tries = 0;
   let directUrl = !forceResolve && item.audioUrl ? String(item.audioUrl) : "";
   // 万一所有平台都只给试听，至少别把这首整个跳过，挑最长的那段播
   let bestPreview = null;
-  while (excludedSources.size < 5) {
+  // 每一轮要么返回、要么把某个平台/音源记进 triedSources 或 rejectedSourceIds，轮数有限
+  for (;;) {
     let resolved;
     try {
       resolved = directUrl
         ? { url: directUrl, source: String(item.sourceKey || "direct"), sourceId: "", previewOnly: false }
-        : await requestMusicUrl(item, excludedSources, rejectedSourceIds);
+        : await requestMusicUrl(item, triedSources, rejectedSourceIds);
     } catch (error) {
-      if (excludedSources.size && bestPreview) break;
-      if (excludedSources.size) throw new Error("其他平台也没有找到可播放的完整版本，已跳过这首歌", { cause: error });
+      if (tries && bestPreview) break;
+      if (tries) throw new Error("其他平台也没有找到可播放的完整版本，已跳过这首歌", { cause: error });
       throw error;
     }
     directUrl = "";
     if (itemKey(state?.playback?.current) !== loadingKey) return false;
+    tries += 1;
     audio.src = resolved.url;
     audio.load();
-    await waitForAudioMetadata();
+    try {
+      await waitForAudioMetadata();
+    } catch (metadataError) {
+      if (itemKey(state?.playback?.current) !== loadingKey) return false;
+      // 服务端已校验过一次，走到这里说明直链中途失效或格式浏览器不认：
+      // 不要直接判整首失败——排除这个音源脚本/平台，继续换下一个再试
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      if (resolved.sourceId) rejectedSourceIds.add(resolved.sourceId);
+      triedSources.add(resolved.source);
+      if (tries >= 4) {
+        if (bestPreview) break;
+        throw metadataError;
+      }
+      toast(`《${item.title}》这个音源给的地址放不了，正在换一个音源…`);
+      continue;
+    }
+    if (itemKey(state?.playback?.current) !== loadingKey) return false;
     if (!isPreviewOnly(audio.duration, item)) {
       activeResolvedSource = resolved.source;
       return true;
@@ -1839,7 +2306,7 @@ async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
       toast(`《${item.title}》这个音源只给了 ${previewSeconds} 秒试听，正在换一个音源找完整版…`);
       continue;
     }
-    excludedSources.add(resolved.source);
+    triedSources.add(resolved.source);
     previewRejectedSources.add(resolved.source);
     toast(`《${item.title}》这个平台只给了 ${previewSeconds} 秒试听，正在换源找完整版…`);
   }
@@ -1854,6 +2321,7 @@ async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
   throw new Error("各平台均未找到可播放的完整版本，已跳过这首歌");
 }
 
+let lastStatusSentAt = 0;
 async function sendPlaybackStatus(status, seekEcho) {
   if (!isHost) return;
   try {
@@ -1868,6 +2336,7 @@ async function sendPlaybackStatus(status, seekEcho) {
         ...(seekEcho ? { seekEcho } : {}),
       }),
     });
+    lastStatusSentAt = Date.now();
   } catch {}
 }
 
@@ -2036,16 +2505,28 @@ let eventSource = null;
 function connectEvents() {
   if (eventSource) { try { eventSource.close(); } catch {} }
   // 带上会话令牌，服务端才知道该下发「完整状态」还是「脱敏状态」。
-  // 手机端点歌页需要 members（含 IP 展示）与聊天记录，所以必须带 token。
-  const token = authToken();
-  const events = new EventSource(`/api/events${token ? `?token=${encodeURIComponent(token)}` : ""}`);
+  // 手机端点歌页需要 members（含 IP 展示）与聊天记录，所以必须带 token；
+  // 播放主机页面（带 hostToken）优先用 host，这样拿到的是含原始标识的管理态。
+  const params = new URLSearchParams();
+  if (hostToken) params.set("host", hostToken);
+  else if (authToken()) params.set("token", authToken());
+  const query = params.toString();
+  const events = new EventSource(`/api/events${query ? `?${query}` : ""}`);
   eventSource = events;
   events.addEventListener("state", (event) => {
-    try { renderState(JSON.parse(event.data)); } catch {}
+    try {
+      const nextState = JSON.parse(event.data);
+      noteServerTime(nextState);
+      renderState(nextState);
+    } catch {}
   });
-  // 红心收藏是房间里共用的：主机或别的手机点了，这边立刻跟上
+  // 红心收藏与共享歌单是房间里共用的：主机或别的端改了，这边立刻跟上
   events.addEventListener("library", (event) => {
-    try { applyFavoriteSnapshot(JSON.parse(event.data)); } catch {}
+    try {
+      const snapshot = JSON.parse(event.data);
+      applyFavoriteSnapshot(snapshot);
+      applySharedLibrary(snapshot);
+    } catch {}
   });
   events.onopen = () => { els.connection.textContent = "已连接主机"; };
   events.onerror = () => { els.connection.textContent = "正在重新连接…"; };
@@ -2064,10 +2545,20 @@ $$("[data-platform]").forEach((button) => button.addEventListener("click", () =>
 
 let joinBusy = false;
 
+/** 入房要用的昵称：优先取加入弹窗输入框里刚填的，其次用本机上次记住的昵称。
+ *  服务器自动分配的 IP 昵称（带点号/括号）不是用户填的，按留空处理，交给服务器沿用原记录。 */
+function requestedJoinNickname() {
+  const input = $("#joinNickname");
+  const typed = input ? String(input.value || "").trim().replace(/\s+/g, " ") : "";
+  const candidate = typed || (localStorage.getItem("yiqi-lan-nickname") || "").trim();
+  if (!candidate || /[^\p{L}\p{N}_\-\s]/u.test(candidate) || [...candidate].length > 16) return "";
+  return candidate;
+}
+
 async function ensureJoined() {
   if (authToken()) return true;
   try {
-    await joinRoom("", true);
+    await joinRoom(requestedJoinNickname(), true);
     return Boolean(authToken());
   } catch (error) {
     toast(error.message);
@@ -2086,17 +2577,29 @@ async function joinRoom(requestedNickname = "", quiet = false) {
   status.classList.remove("error");
   status.textContent = "正在进入房间…";
   try {
-    const data = await api("/api/join", {
+    const joinOnce = () => api("/api/join", {
       method: "POST",
       signal: controller.signal,
       body: JSON.stringify({ clientId, nickname: requestedNickname }),
     });
+    let data;
+    try {
+      data = await joinOnce();
+    } catch (error) {
+      // 设备标识已被占用：换一个全新的随机标识再试一次（对方那条记录不受影响）
+      if (error?.code !== "device-conflict") throw error;
+      regenerateClientId();
+      data = await joinOnce();
+    }
     userToken = data.token;
     nickname = data.nickname;
     localStorage.setItem("yiqi-lan-user-token", userToken);
     localStorage.setItem("yiqi-lan-nickname", nickname);
+    rememberMemberId(data.memberId);
     $("#joinModal").classList.add("hidden");
     updateIdentity();
+    // 首次来访是从匿名 SSE 弹的加入窗：拿到会话后必须重连，否则一直收脱敏状态（没有聊天记录、看不到成员 IP）
+    connectEvents();
     if (!quiet) toast(`欢迎 ${nickname}`);
   } catch (error) {
     const raw = error?.name === "AbortError" ? "" : String(error?.message || "");
@@ -2119,8 +2622,22 @@ async function joinRoom(requestedNickname = "", quiet = false) {
 
 $("#joinForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  joinRoom("");
+  joinRoom(requestedJoinNickname());
 });
+$("#renameButton").onclick = async () => {
+  if (!(await ensureJoined())) return;
+  const next = prompt("新昵称（1–16 个文字、数字或空格）", nickname || "")?.trim().replace(/\s+/g, " ");
+  if (!next || next === nickname) return;
+  try {
+    const data = await api("/api/nickname", { method: "POST", body: JSON.stringify({ nickname: next }) });
+    nickname = data.nickname || next;
+    localStorage.setItem("yiqi-lan-nickname", nickname);
+    updateIdentity();
+    toast(`昵称已改为 ${nickname}`);
+  } catch (error) {
+    toast(error.message);
+  }
+};
 $("#closeJoin").onclick = () => $("#joinModal").classList.add("hidden");
 // 顶栏「歌词模式」入口：新开一个标签页进大屏，并直接落在歌词模式
 // （只留 封面 / 歌名 / 歌手 / 歌词，收起进度、星河、下一首、二维码）。
@@ -2243,6 +2760,27 @@ $("#musicResults")?.addEventListener("click", (event) => {
     $("#musicSearchForm").requestSubmit?.();
   }
 });
+
+const QUEUE_NOTE_KEY = "yiqi-lan-queue-note";
+/** 当前输入的点歌附言（空字符串 = 不附带言，走原来的一键点歌路径）。 */
+function currentQueueNote() {
+  const input = $("#queueNoteInput");
+  return String(input ? input.value : localStorage.getItem(QUEUE_NOTE_KEY) || "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
+function clearQueueNote() {
+  const input = $("#queueNoteInput");
+  if (input) input.value = "";
+  try { localStorage.removeItem(QUEUE_NOTE_KEY); } catch {}
+}
+{
+  const noteInput = $("#queueNoteInput");
+  if (noteInput) {
+    noteInput.value = localStorage.getItem(QUEUE_NOTE_KEY) || "";
+    noteInput.addEventListener("input", () => {
+      try { localStorage.setItem(QUEUE_NOTE_KEY, noteInput.value.slice(0, 40)); } catch {}
+    });
+  }
+}
 
 $("#musicSearchForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2540,6 +3078,7 @@ $("#adminLoginForm").addEventListener("submit", async (event) => {
     isHost = Boolean(data.host || hostToken);
     currentKey = "";
     updateIdentity();
+    connectEvents();
     $("#roomNameInput").value = state?.roomName || "";
     renderSkipPermissionControl(state?.allowSkip !== false);
     toast("管理员已登录，当前浏览器已接管播放");
@@ -2561,6 +3100,9 @@ $("#adminLogout").onclick = () => {
     audio.pause();
   }
   updateIdentity();
+  // 重连 SSE：退掉管理员后按普通成员/匿名重新订阅，不再继续收管理态状态帧
+  connectEvents();
+  void ensureMemberId();
   showTab("music");
   toast("已退出管理员");
 };
@@ -2645,7 +3187,7 @@ async function setSeekPermission(allowed) {
 function renderShutdownSchedule(value) {  const scheduledAt = Number(value) || 0;
   const status = $("#shutdownScheduleStatus");
   const cancel = $("#cancelAdminShutdown");
-  if (scheduledAt > Date.now()) {
+  if (scheduledAt > serverNow()) {
     status.textContent = `主机将在 ${new Date(scheduledAt).toLocaleString("zh-CN", { hour12: false })} 自动关闭`;
     cancel.disabled = false;
   } else {
@@ -2742,6 +3284,7 @@ $("#saveAutoPlaySettings").onclick = async () => {
     method: "PUT",
     body: JSON.stringify({
       autoPlayEnabled: $("#autoPlayEnabled").checked,
+      autoPlaySource: $("#autoPlaySource")?.value || "hot",
       recentHistorySize,
       repeatCooldownMinutes,
       autoPlayExcludeKeywords,
@@ -2775,7 +3318,11 @@ async function clearChatRoom() {
   try {
     await api("/api/admin/chat", { method: "DELETE" });
     toast("聊天室已清空");
-    try { renderState(await api("/api/state")); } catch {}
+    try {
+      const nextState = await api("/api/state");
+      noteServerTime(nextState);
+      renderState(nextState);
+    } catch {}
   } catch (error) {
     toast(error.message);
   }
@@ -3024,10 +3571,22 @@ setInterval(() => {
   // 有待执行的拖动指令时先跳转再上报：这条 1Hz 的上报会带当前 currentTime，
   // 抢在跳转前面就会把服务端的 seekSeed 当成「已执行」撤掉
   if (isHost && state?.playback?.seekSeed) void applyPendingSeek();
-  if (isHost && !audio.paused && state?.playback?.current) sendPlaybackStatus("playing");
+  // 播放心跳 5 秒一次即可（位置由 startedAt 外推）；状态切换仍然即时上报
+  if (isHost && !audio.paused && state?.playback?.current && Date.now() - lastStatusSentAt >= 5000) {
+    void sendPlaybackStatus("playing");
+  }
   watchPlaybackStall();
 }, 1000);
 renderHostPlayButton();
+// 歌词小窗单独 4Hz 跟拍：1Hz 巡检会让换句最多晚将近 1 秒才亮起来。
+// 只在有同步歌词且正在播放时跑，renderLyricPeek 内部按句号缓存，不变就不动 DOM。
+setInterval(() => {
+  if (document.hidden || !state || state.playback?.status !== "playing" || !lyricLines.length) return;
+  const playback = state.playback;
+  let position = Number(playback.position) || 0;
+  if (playback.startedAt) position = Math.max(position, (serverNow() - Number(playback.startedAt)) / 1000);
+  renderLyricPeek(position);
+}, 250);
 
 $("#copyAddress").onclick = async () => {
   const address = state?.lanUrls?.[0] || location.origin;
@@ -3181,6 +3740,7 @@ async function submitAdminLogin(event) {
     role = "admin";
     nickname = "管理员";
     if (typeof updateIdentity === "function") updateIdentity();
+    connectEvents();
     closeAdminLoginDialog();
     toast("管理员已登录，正在打开控制室");
     // 登录成功后再打开控制室，并强制重载一次，让它带着新的登录态进来
@@ -3287,13 +3847,28 @@ if (adminToken) {
   role = "admin";
   nickname = "管理员";
 }
+const joinNicknameInput = $("#joinNickname");
+if (joinNicknameInput) joinNicknameInput.value = localStorage.getItem("yiqi-lan-nickname") || "";
 if (userToken || adminToken) $("#joinModal").classList.add("hidden");
 loadPersonalPlaylist();
 loadFavoriteSongs();
 renderPersonalPlaylist();
 updateIdentity();
 await establishHost();
-if (!authToken()) await ensureJoined();
+if (!authToken()) {
+  if (requestedJoinNickname()) {
+    // 本机记过昵称：像以前一样静默自动入房，不用每次手点
+    await ensureJoined();
+  } else {
+    // 第一次来的访客：停在加入弹窗里填昵称（不填直接点「进入房间」就用 IP）
+    const joinStatus = $("#joinStatus");
+    if (joinStatus) {
+      joinStatus.classList.remove("error");
+      joinStatus.textContent = "填个昵称（选填），点「进入房间」开始点歌";
+    }
+  }
+}
+await ensureMemberId();
 keepAlive();
 setInterval(keepAlive, 25_000);
 connectEvents();

@@ -1,23 +1,60 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-surface="desktop">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>桌面歌词</title>
-    <link rel="stylesheet" href="desktop-lyrics.css?v=20261121-opt1" />
+    <link rel="stylesheet" href="desktop-lyrics.css?v=20261230-r79" />
   </head>
   <body>
-    <div class="panel" id="panel">
-      <div class="viewport" id="viewport">
-        <div class="track" id="track"></div>
-        <div class="placeholder" id="placeholder"></div>
-      </div>
-      <div class="resize-grip" id="resizeGrip" title="拖动调整大小"></div>
-    </div>
+    <!-- YAQMC DesktopSurface 结构（LyricsSurfaceApp.tsx）：controls 只在解锁（interactive）时由脚本挂载，锁定时 DOM 里没有控制条。
+         r72 新增歌词岛（IslandSurface 风格）：同一个窗口里按 prefs.surfaceStyle 切换，见脚本 applySurfaceKind()。 -->
+    <main class="lyrics-surface-root" id="surfaceRoot" data-kind="desktop">
+      <section
+        class="lyrics-surface lyrics-surface--desktop lyrics-surface--interactive"
+        id="surface"
+        data-interaction-state="visible-interactive-idle"
+      >
+        <div class="lyrics-surface__drag-region"></div>
+        <div class="desktop-lyrics__content" id="content"></div>
 
-    <!-- 顺序固定：解析器 → 呈现规划器 → 页面主体。lyrics.js 是手机端 / TV / 影院共用的同一份解析器（yrc 逐字、增强 LRC、译文合并、署名行停留），这里直接复用，不重写一套。 -->
-    <script src="lyrics.js?v=20261121-opt1"></script>
-    <script src="lyrics-presentation.js?v=20261121-opt1"></script>
-    <script src="desktop-lyrics.js?v=20261121-opt1"></script>
+        <!-- r72 · 歌词岛：520×156 圆角胶囊。折叠只露封面 + 当前句 + 底部 2px 进度条；
+             悬停（data-interaction-state=visible-interactive-hover）展开到 140px，露出歌名/艺人/下一句/控制条。
+             两个图层叠在同一张卡片里做交叉淡入淡出，卡片高度由 CSS 过渡。 -->
+        <div class="island" id="island" hidden>
+          <div class="island__collapsed">
+            <!-- r78：去掉封面上的音符兜底，只留专辑封面 img（加载成功才显示）；没歌时默认不留占位文字 -->
+            <div class="island__cover">
+              <img data-island-cover alt="" draggable="false" hidden />
+            </div>
+            <span class="island__line" id="islandLineCollapsed"></span>
+          </div>
+          <div class="island__expanded">
+            <div class="island__head">
+              <div class="island__cover">
+                <img data-island-cover alt="" draggable="false" hidden />
+              </div>
+              <div class="island__meta">
+                <b class="island__title" id="islandTitle">一起听</b>
+                <span class="island__artist" id="islandArtist"></span>
+              </div>
+              <div class="island__controls" id="islandControls"></div>
+            </div>
+            <div class="island__lyrics">
+              <span class="island__line" id="islandLineExpanded"></span>
+              <span class="island__sub" id="islandSub" hidden></span>
+              <span class="island__next" id="islandNext" hidden></span>
+            </div>
+          </div>
+          <div class="island__progress"><i id="islandProgress"></i></div>
+        </div>
+
+        <div class="resize-grip" id="resizeGrip" title="拖动调整大小"></div>
+      </section>
+    </main>
+
+    <!-- lyrics.js 是手机端 / TV / 影院 / 桌面歌词共用的同一份解析器（yrc 逐字、增强 LRC、译文合并、署名行），这里直接复用。 -->
+    <script src="lyrics.js?v=20261224-l7"></script>
+    <script src="desktop-lyrics.js?v=20261230-r79"></script>
   </body>
 </html>

@@ -11,43 +11,22 @@
    顶栏要给它们让位。这里同步打 class，早于样式表生效，避免首帧顶栏「缩一下」。*/
 if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("wco");
 </script>
-<link rel="stylesheet" href="/cinema.css?v=20261130-r47">
-<link rel="icon" type="image/svg+xml" href="/cinema-assets/logo-mark.svg?v=20261130-r47">
+<!-- r70 · AMLL 0.5.2 官方样式（随仓库 vendor，AGPL-3.0-only，见 THIRD_PARTY_NOTICES.md） -->
+<link rel="stylesheet" href="/vendor/amll/style.css?v=20261230-r79">
+<link rel="stylesheet" href="/cinema.css?v=20261230-r79">
+<link rel="icon" type="image/svg+xml" href="/cinema-assets/logo-mark.svg?v=20261230-r79">
 </head>
 <body>
 <audio id="audio" autoplay></audio>
 
 <div class="tv" id="tv">
-  <!-- ── 动态背景（照搬 TV 大屏那套：模糊封面幕布 + 光斑 + 粒子星河 + 压暗 veil） ──
-        批注：背景要像 TV 大屏那样动起来；整窗铺满，不再留两条黑边。 -->
+  <!-- ── 动态背景（默认星光幕：光斑 + 粒子星河 + 压暗 veil） ──
+        批注：背景要像 TV 大屏那样动起来；整窗铺满，不再留两条黑边。
+        r69：去掉封面幕布与歌名/时间水印，回到默认背景。 -->
   <div class="stage" aria-hidden="true">
-    <div class="stage-media"><div class="media-layer" id="stageLayer"></div></div>
     <div class="stage-glow"></div>
     <canvas class="star-canvas" id="starCanvas"></canvas>
     <div class="stage-veil"></div>
-  </div>
-
-  <!-- ── 功能按钮（v22）：原来贴右缘竖排一条，现在横排放进左栏底部、
-       控制键上方；右缘整条让给「歌词翻译」竖轨（.trans-rail） ── -->
-
-  <!-- 菜单贴着左栏的「功能」按钮向上展开（位置由 cinema.js 按按钮实际位置算） -->
-  <div class="quick-menu hidden" id="quickMenu" role="menu" aria-label="设置与功能菜单">
-    <div class="quick-menu-title">设置与功能</div>
-    <button type="button" role="menuitem" data-menu="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.3 4.3l1.7 1.7M18 18l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.3 19.7 6 18M18 6l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>设置面板</span></button>
-    <div class="qm-sep" aria-hidden="true"></div>
-    <button type="button" role="menuitem" data-menu="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 16l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>搜索点歌</span></button>
-    <button type="button" role="menuitem" data-menu="queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 11h16M4 16h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M17.5 14v6m0 0-2.4-2.4m2.4 2.4 2.4-2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>播放队列</span></button>
-    <button type="button" role="menuitem" data-menu="history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 7.6V12l3.2 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>最近播放</span></button>
-    <button type="button" role="menuitem" data-menu="chart"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>本地歌曲与音源</span></button>
-    <div class="qm-sep" aria-hidden="true"></div>
-    <button type="button" role="menuitem" data-menu="immersive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v11H3zM8 19h8M12 16v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>TV 沉浸模式</span></button>
-    <button type="button" role="menuitem" data-menu="theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg><span>黑白模式互换</span></button>
-    <button type="button" role="menuitem" data-menu="lyrics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h10M5 16h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>桌面歌词</span></button>
-    <button type="button" role="menuitem" data-menu="topmost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>窗口置顶</span></button>
-    <div class="qm-sep" aria-hidden="true"></div>
-    <button type="button" role="menuitem" data-menu="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 4H6a2 2 0 0 0-2 2v10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>复制访客地址</span></button>
-    <button type="button" role="menuitem" data-menu="admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-3 8.2-7 9.5-4-1.3-7-5.1-7-9.5V6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span>控制室</span></button>
-    <button type="button" role="menuitem" data-menu="classic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9.5h18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>经典界面</span></button>
   </div>
 
   <!-- ── 歌曲 / 歌词行右键菜单（v32）：位置由 cinema.js 按鼠标坐标算，贴边收起 ── -->
@@ -55,7 +34,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
 
   <!-- ── 顶栏（全窗口只留这一条栏：品牌 → 导航分组 → 设置/账户） ── -->
   <header class="topbar">
-    <div class="brand"><img class="note" src="/cinema-assets/logo-mark.svg?v=20261130-r47" alt=""><b>一起听</b></div>
+    <div class="brand"><img class="note" src="/cinema-assets/logo-mark.svg?v=20261230-r79" alt=""><b>一起听</b></div>
     <nav class="nav" id="nav">
       <button class="pill on focus" data-panel="home">推荐</button>
       <button class="pill" data-panel="plaza">我的收藏</button>
@@ -64,6 +43,8 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <button class="pill" data-panel="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>搜索</button>
     </nav>
     <div class="topright">
+      <!-- 沉浸入口：v62 按预览移到顶栏右侧（四角箭头图标 + 文字胶囊） -->
+      <button class="tb-pill" id="tbImmersive" type="button" title="进入 TV 大屏沉浸模式（Esc 或再点一次退出）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>沉浸</button>
       <!-- 有新版本时出现：只在检查到更高版本号才显示，平时完全不占位 -->
       <button class="update-pill" id="updatePill" type="button" title="有新版本可用，点击下载" hidden>
         <span class="update-dot" aria-hidden="true"></span><b id="updatePillText">新版</b>
@@ -71,12 +52,12 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <!-- v35 · 黑白模式图标回到顶栏右上角（齿轮左边）：月亮=当前深色，太阳=当前纸白，
            点一下互换。图标跟齿轮完全同规格（30x30、18px、stroke 1.7），不另外做底。 -->
       <button class="gear" id="btnTheme" title="切换黑白模式（纸白反相）" aria-label="切换黑白模式">
-        <svg viewBox="0 0 24 24" id="themeIcon" aria-hidden="true"><path d="M20.6 14.6A8.6 8.6 0 1 1 9.4 3.4a6.9 6.9 0 0 0 11.2 11.2z"/></svg>
+        <svg viewBox="0 0 24 24" id="themeIcon" aria-hidden="true"><path d="M12 3.2a6.2 6.2 0 0 0 8.8 8.8A8.8 8.8 0 1 1 12 3.2Z"/></svg>
       </button>
-      <button class="gear" id="btnSettings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.88 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.66 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.66a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15.14 4.66a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.34 9v.1a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.03z"/></svg></button>
+      <button class="gear" id="btnSettings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.16 5.94Q10.52 5.83 10.53 5.45L10.58 3.65Q10.59 3.11 11.13 3.07L11.46 3.04Q12.00 3.00 12.54 3.04L12.87 3.07Q13.41 3.11 13.42 3.65L13.47 5.45Q13.48 5.83 13.84 5.94L14.07 6.02Q14.43 6.13 14.77 6.31L14.98 6.41Q15.32 6.59 15.59 6.33L16.90 5.09Q17.29 4.72 17.70 5.07L17.96 5.29Q18.36 5.64 18.71 6.04L18.93 6.30Q19.28 6.71 18.91 7.10L17.67 8.41Q17.41 8.68 17.59 9.02L17.69 9.23Q17.87 9.57 17.98 9.93L18.06 10.16Q18.17 10.52 18.55 10.53L20.35 10.58Q20.89 10.59 20.93 11.13L20.96 11.46Q21.00 12.00 20.96 12.54L20.93 12.87Q20.89 13.41 20.35 13.42L18.55 13.47Q18.17 13.48 18.06 13.84L17.98 14.07Q17.87 14.43 17.69 14.77L17.59 14.98Q17.41 15.32 17.67 15.59L18.91 16.90Q19.28 17.29 18.93 17.70L18.71 17.96Q18.36 18.36 17.96 18.71L17.70 18.93Q17.29 19.28 16.90 18.91L15.59 17.67Q15.32 17.41 14.98 17.59L14.77 17.69Q14.43 17.87 14.07 17.98L13.84 18.06Q13.48 18.17 13.47 18.55L13.42 20.35Q13.41 20.89 12.87 20.93L12.54 20.96Q12.00 21.00 11.46 20.96L11.13 20.93Q10.59 20.89 10.58 20.35L10.53 18.55Q10.52 18.17 10.16 18.06L9.93 17.98Q9.57 17.87 9.23 17.69L9.02 17.59Q8.68 17.41 8.41 17.67L7.10 18.91Q6.71 19.28 6.30 18.93L6.04 18.71Q5.64 18.36 5.29 17.96L5.07 17.70Q4.72 17.29 5.09 16.90L6.33 15.59Q6.59 15.32 6.41 14.98L6.31 14.77Q6.13 14.43 6.02 14.07L5.94 13.84Q5.83 13.48 5.45 13.47L3.65 13.42Q3.11 13.41 3.07 12.87L3.04 12.54Q3.00 12.00 3.04 11.46L3.07 11.13Q3.11 10.59 3.65 10.58L5.45 10.53Q5.83 10.52 5.94 10.16L6.02 9.93Q6.13 9.57 6.31 9.23L6.41 9.02Q6.59 8.68 6.33 8.41L5.09 7.10Q4.72 6.71 5.07 6.30L5.29 6.04Q5.64 5.64 6.04 5.29L6.30 5.07Q6.71 4.72 7.10 5.09L8.41 6.33Q8.68 6.59 9.02 6.41L9.23 6.31Q9.57 6.13 9.93 6.02Z"/><circle cx="12" cy="12" r="2.5"/></svg></button>
       <button class="user" id="btnUser" title="账户与房间" aria-haspopup="dialog">
         <span class="user-badge">
-          <span class="avatar" id="userAvatar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.2"/><path d="M12 17v4M9 21h6"/><path d="M10.3 8.2v4.6l4-2.3z" fill="currentColor" stroke="none"/></svg></span>
+          <span class="avatar" id="userAvatar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M5 20c1.1-3.6 3.8-5.4 7-5.4s5.9 1.8 7 5.4"/></svg></span>
         </span>
         <span class="user-meta"><b id="userName">播放主机</b><i id="userRole">本机 · 在线</i></span>
         <svg class="user-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -98,28 +79,26 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           v10：整列从上到下铺满，不留大片空白。 -->
     <section class="left">
       <div class="coverwrap">
-        <div class="cover" id="cover"><img src="/cinema-assets/cover-default.svg?v=20261130-r47" alt=""></div>
+        <div class="cover" id="cover"><img src="/cinema-assets/cover-default.svg?v=20261230-r79" alt=""></div>
         <!-- AI 寄语：点播歌曲开播后先占满封面区、封面暂藏，约 15 秒淡出后露出封面；自动播放的歌不出现 -->
         <div class="blessing" id="blessing" aria-live="polite"></div>
       </div>
       <!-- 保留 100 根波形节点：播放进度巡检/兼容旧逻辑仍可用，视觉上隐藏 -->
       <div class="wave hidden" id="wave"></div>
+      <!-- v63 · 歌名 / 进度条 / 播放控制放回左栏封面下方（原位）；r62 的底栏运输栏已拆掉 -->
       <div class="now-info">
         <div class="now-title-row">
           <b id="trackTitle">等待播放</b>
         </div>
-        <div class="now-artist" id="trackArtist">用下方「菜单」里的搜索点一首歌</div>
+        <div class="now-artist" id="trackArtist">点「搜索」点一首歌</div>
+        <div class="now-note hidden" id="trackNote"></div>
       </div>
       <div class="now-progress">
         <div class="progress" id="progress" title="点击跳转（需管理员开启进度拖动）"><i id="progressFill"></i></div>
         <div class="times"><span id="timeNow">00:00</span><span id="timeTotal">00:00</span></div>
       </div>
-      <!-- v34 · 功能行改成三枚文字胶囊：图标语义全靠猜（尤其「桌面歌词」那个三横线，
-           看着像排版对齐），直接写字一眼懂；黑白模式已挪进「设置 → 窗口 → 纸白模式」，
-           这里不再重复占位，三枚等高等圆角、gap 均匀，不再挤成一团。 -->
+      <!-- v63 · 「菜单」胶囊已删（功能都在设置里）；功能行只留「桌面歌词」 -->
       <div class="ext-row" id="extBar" role="toolbar" aria-label="功能按钮">
-        <button class="ext-btn immersive" id="tbImmersive" title="进入 TV 大屏沉浸模式（Esc 或再点一次退出）">沉浸</button>
-        <button class="ext-btn" id="tbMenu" title="设置与功能菜单" aria-haspopup="true" aria-expanded="false">菜单</button>
         <button class="ext-btn" id="tbLyrics" title="开关桌面歌词（独立小窗，可拖到屏幕任意位置）">桌面歌词</button>
       </div>
       <div class="now-controls">
@@ -160,7 +139,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           </form>
           <div class="discover-tabs" id="discoverTabs" role="tablist" aria-label="发现音乐分类">
             <button class="on" data-discover="plaza" role="tab" aria-selected="true">歌单</button>
-            <button data-discover="local" role="tab" aria-selected="false">本地歌曲</button>
+            <button data-discover="chart" role="tab" aria-selected="false" title="各平台官方排行榜">排行榜</button>
           </div>
           <button class="more" id="btnRefreshPlaza" title="换一批歌单">换一批</button>
         </div>
@@ -195,6 +174,8 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
 
   <!-- ── 底部：和网页端一致的滚动歌词带（滚动轨道 + 上下渐隐，逐句平滑上移） ──
         批注：底栏这么宽，长句就该铺满整行；没放歌时占位句要居中，别被渐隐裁掉。 -->
+  <!-- ── 底部：和网页端一致的滚动歌词带（滚动轨道 + 上下渐隐，逐句平滑上移） ──
+       v63：底栏恢复为纯歌词带（歌名与播放控制已放回左栏） -->
   <footer class="lyric-dock" id="lyricDock" aria-label="滚动歌词">
     <div class="dock-deco" aria-hidden="true">
       <i class="deco-glow"></i>
@@ -202,8 +183,20 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <i class="deco-rule"></i>
     </div>
     <div class="lyrics-view" id="lyricsView">
-      <!-- 待机不显示任何提示文字：空轨道即可，播放后由 JS 填充 -->
-      <div class="lyrics-track is-single" id="lyricsTrack"></div>
+      <!-- r70 · AMLL 逐字歌词舞台：有同步歌词时由 cinema.js 挂载官方 AMLL 播放器（流光/逐字跳动/弹簧滚动） -->
+      <div class="amll-stage" id="amllStage"></div>
+      <!-- 回退轨道：待机 / 无歌词 / 歌词加载中 / 引擎尚未就绪时显示（旧版滚动歌词 + 无歌词版式） -->
+      <div class="lyrics-fallback" id="lyricsFallback">
+        <!-- 待机不显示任何提示文字：空轨道即可，播放后由 JS 填充 -->
+        <div class="lyrics-track is-single" id="lyricsTrack"></div>
+      </div>
+    </div>
+    <!-- r79 · 当前用的是自定义歌词（手动上传的 / 搜索结果里挑的）时显示：来源小标签 + 「删除歌词」。
+         用错了/不是原曲的歌词，点它就能删掉，歌词回到音源自带的那份（没有就回到「找一下歌词」）。
+         底栏整块 pointer-events:none（r72），这里的按钮单独收回点击。 -->
+    <div class="lyric-custom-bar hidden" id="lyricCustomBar">
+      <span class="lcb-note" id="lyricCustomNote"></span>
+      <button type="button" class="lcb-del" id="btnDeleteLyrics" title="不是原曲的歌词？删掉它，恢复音源自带的歌词">删除歌词</button>
     </div>
   </footer>
 
@@ -212,7 +205,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     <div class="sheet-head">
       <h3>搜索点歌</h3>
       <span class="sheet-sub">结果直接加入房间队列</span>
-      <button class="sheet-x" data-close="panelSearch" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelSearch" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="search-zones" id="searchZones" role="tablist" aria-label="搜索分区">
       <button type="button" class="sz on" data-zone="music" role="tab" aria-selected="true">音乐平台</button>
@@ -238,7 +231,8 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     <div class="sheet-head">
       <h3 id="queueTitle">房间队列</h3>
       <span class="sheet-sub" id="queueSub">按置顶与优先级排序</span>
-      <button class="sheet-x" data-close="panelQueue" aria-label="关闭">✕</button>
+      <button class="pl-all ghost hidden" id="btnClearQueue" type="button" title="清空队列里等待播放的歌（不影响正在播放的这首）">清空队列</button>
+      <button class="sheet-x" data-close="panelQueue" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body" id="queueList"></div>
   </div>
@@ -253,7 +247,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <button class="pl-all ghost hidden" id="plRename" type="button" title="给这个自建歌单改名">重命名</button>
       <button class="pl-all ghost hidden" id="plDelete" type="button" title="删除这个自建歌单">删除</button>
       <button class="pl-all" id="plImportAll" type="button">全部导入队列</button>
-      <button class="sheet-x" data-close="panelPlaylist" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelPlaylist" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body" id="plBody"></div>
   </div>
@@ -264,7 +258,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <h3>最近播放</h3>
       <span class="sheet-sub" id="historySub">房间里放过的歌 · 同一首只算一条</span>
       <button class="pl-all" id="historyReload" type="button">刷新</button>
-      <button class="sheet-x" data-close="panelHistory" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelHistory" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body" id="historyBody"></div>
   </div>
@@ -279,7 +273,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
       <button class="pl-all ghost" id="plazaTabSongs" type="button">喜欢的音乐</button>
       <button class="pl-all ghost" id="plazaTabLists" type="button">自建歌单</button>
       <button class="pl-all ghost" id="plazaTabAdded" type="button">导入的歌单</button>
-      <button class="sheet-x" data-close="panelPlaza" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelPlaza" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="fav-add hidden" id="favAddWrap">
       <form class="fav-add-form" id="favAddForm">
@@ -297,7 +291,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     <div class="sheet-head">
       <h3>本地歌曲与音源</h3>
       <span class="sheet-sub">主机「音乐下载目录」里已有的歌 · 点一下就能入队</span>
-      <button class="sheet-x" data-close="panelChart" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelChart" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body" id="chartBody"></div>
   </div>
@@ -307,11 +301,11 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     <div class="sheet-head">
       <h3 id="dlTitle">下载</h3>
       <span class="sheet-sub" id="dlSub">选择音质下载到本机</span>
-      <button class="sheet-x" data-close="panelDownload" aria-label="关闭">✕</button>
+      <button class="sheet-x" data-close="panelDownload" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body dl-body">
       <div class="dl-song">
-        <div class="dl-cover" id="dlCover">♪</div>
+        <div class="dl-cover" id="dlCover"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6.2l10-2v11.6"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15.8" r="2.5"/></svg></div>
         <div class="dl-info"><b id="dlSongTitle">—</b><span id="dlSongMeta">—</span></div>
       </div>
       <div class="quality-list" id="dlQualities"><div class="empty">正在读取可用音质…</div></div>
@@ -322,52 +316,70 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
   <!-- ── 浮层：设置（v25）左栏分类导航 + 右栏分页内容，照大厂播放器的设置窗排法 ── -->
   <div class="sheet narrow setup-sheet hidden" id="panelSettings">
     <div class="sheet-head">
-      <h3>设置</h3>
-      <span class="sheet-sub">房间 · 播放 · 流光歌词 · 歌词翻译 · AI 寄语 · 通用 · 快捷键 · 窗口 · 下载 · 关于</span>
-      <button class="sheet-x" data-close="panelSettings" aria-label="关闭">✕</button>
+      <div class="sh-titles">
+        <div class="sh-eyebrow">PANEL</div>
+        <h3 id="setupTitle">房间</h3>
+        <span class="sheet-sub" id="setupSub">房间信息与访客入口</span>
+      </div>
+      <div class="sh-meta" aria-hidden="true">
+        <span class="sh-pulse" title="在线"></span>
+        <span class="sh-chip" id="setupIdx">01 / 10</span>
+        <span class="sh-chip sh-clock" id="setupClock">--:--:--</span>
+        <span class="sh-chip" id="setupVer">v0.2</span>
+      </div>
+      <button class="sheet-x" data-close="panelSettings" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="sheet-body setup">
       <nav class="setup-nav" id="setupNav" aria-label="设置分类">
-        <button type="button" data-pane="room" class="on">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-          <span>房间</span>
-        </button>
-        <button type="button" data-pane="play">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.4 8.6 16 12l-5.6 3.4z" fill="currentColor"/></svg>
-          <span>播放</span>
-        </button>
-        <button type="button" data-pane="general">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="7" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="10" cy="12" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="18" cy="17" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
-          <span>通用</span>
-        </button>
-        <button type="button" data-pane="keys">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.6" y="6.4" width="18.8" height="11.2" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.2 10h1.4M9.6 10h1.4M13 10h1.4M16.4 10h1.4M6.2 13.4h1.4M9.6 13.4h1.4M13 13.4h1.4M16.4 13.4h1.4M8.4 16h7.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>快捷键</span>
-        </button>
-        <button type="button" data-pane="lyric">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h10M5 16h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="18.5" cy="15" r="1.6" fill="currentColor"/></svg>
-          <span>流光歌词</span>
-        </button>
-        <button type="button" data-pane="trans">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.8 12h16.4M12 3.8c4.4 4.6 4.4 11.8 0 16.4M12 3.8c-4.4 4.6-4.4 11.8 0 16.4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-          <span>歌词翻译</span>
-        </button>
-        <button type="button" data-pane="blessing">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 9.8 8.8 4 9.4l4.3 4.1-1.1 5.7 4.8-2.7 4.8 2.7-1.1-5.7L20 9.4l-5.8-.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-          <span>AI 寄语</span>
-        </button>
-        <button type="button" data-pane="window">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9.4h18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
-          <span>窗口</span>
-        </button>
-        <button type="button" data-pane="download">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-3.6-3.6M12 14l3.6-3.6M5 18h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>下载</span>
-        </button>
-        <button type="button" data-pane="about">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 10.6v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="7.7" r="1.05" fill="currentColor"/></svg>
-          <span>关于</span>
-        </button>
+        <div class="setup-nav-group" role="group" aria-label="房间与播放">
+          <div class="setup-nav-label">房间与播放</div>
+          <button type="button" data-pane="room" class="on">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            <span>房间</span>
+          </button>
+          <button type="button" data-pane="play">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.4 8.6 16 12l-5.6 3.4z" fill="currentColor"/></svg>
+            <span>播放</span>
+          </button>
+        </div>
+        <div class="setup-nav-group" role="group" aria-label="歌词与外观">
+          <div class="setup-nav-label">歌词与外观</div>
+          <button type="button" data-pane="lyric">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h10M5 16h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="18.5" cy="15" r="1.6" fill="currentColor"/></svg>
+            <span>流光歌词</span>
+          </button>
+          <button type="button" data-pane="trans">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.8 12h16.4M12 3.8c4.4 4.6 4.4 11.8 0 16.4M12 3.8c-4.4 4.6-4.4 11.8 0 16.4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span>歌词翻译</span>
+          </button>
+          <button type="button" data-pane="blessing">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 9.8 8.8 4 9.4l4.3 4.1-1.1 5.7 4.8-2.7 4.8 2.7-1.1-5.7L20 9.4l-5.8-.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            <span>AI 寄语</span>
+          </button>
+          <button type="button" data-pane="window">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9.4h18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+            <span>窗口</span>
+          </button>
+        </div>
+        <div class="setup-nav-group" role="group" aria-label="应用与系统">
+          <div class="setup-nav-label">应用与系统</div>
+          <button type="button" data-pane="general">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="7" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="10" cy="12" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="18" cy="17" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+            <span>通用</span>
+          </button>
+          <button type="button" data-pane="keys">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.6" y="6.4" width="18.8" height="11.2" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.2 10h1.4M9.6 10h1.4M13 10h1.4M16.4 10h1.4M6.2 13.4h1.4M9.6 13.4h1.4M13 13.4h1.4M16.4 13.4h1.4M8.4 16h7.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span>快捷键</span>
+          </button>
+          <button type="button" data-pane="download">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-3.6-3.6M12 14l3.6-3.6M5 18h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>下载</span>
+          </button>
+          <button type="button" data-pane="about">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 10.6v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="7.7" r="1.05" fill="currentColor"/></svg>
+            <span>关于</span>
+          </button>
+        </div>
       </nav>
       <div class="setup-panes" id="setupPanes">
 
@@ -385,6 +397,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
             <div class="set-label">快捷入口</div>
             <div class="set-actions">
               <button type="button" id="btnCopyAddress">复制访客地址</button>
+              <button type="button" id="btnOpenHistory">最近播放</button>
               <button type="button" id="btnOpenAdmin">打开控制室</button>
               <button type="button" class="ghost" id="btnOpenClassic">经典界面</button>
             </div>
@@ -437,60 +450,6 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           </div>
         </section>
 
-        <!-- 通用 -->
-        <section class="set-pane" data-pane="general">
-          <div class="set-group" id="groupLaunch">
-            <div class="set-label">启动与关闭</div>
-            <div class="set-card">
-              <label class="set-toggle" id="rowAutoLaunch"><span>开机自动启动</span><input type="checkbox" id="setAutoLaunch"><i></i></label>
-              <label class="set-toggle" id="rowCloseTray"><span>关闭窗口时收进托盘</span><input type="checkbox" id="setCloseTray"><i></i></label>
-            </div>
-            <div class="set-note" id="setLaunchNote">关掉窗口只是把窗口收进托盘，歌照放、房间照在，手机端不受影响；真要退出用托盘右键里的「退出 一起听」。托盘建不出来的时候会自动退回原来的退出确认框，不会把窗口藏丢。</div>
-          </div>
-          <div class="set-group">
-            <div class="set-label">播放时</div>
-            <div class="set-card">
-              <label class="set-toggle"><span>阻止电脑睡眠和息屏</span><input type="checkbox" id="setKeepAwake"><i></i></label>
-            </div>
-            <div class="set-note" id="setKeepAwakeNote">一起听经常一放就是一晚上，电脑一睡歌就断了，手机和电视那头跟着黑屏。只在你放歌的时候生效，暂停或停止会自动松开，不会让电脑一直醒着。</div>
-          </div>
-          <div class="set-group">
-            <div class="set-label">界面缩放</div>
-            <div class="set-seg five" id="setUiScale">
-              <button type="button" data-scale="0.8">80%</button>
-              <button type="button" data-scale="0.9">90%</button>
-              <button type="button" data-scale="1">100%</button>
-              <button type="button" data-scale="1.1">110%</button>
-              <button type="button" data-scale="1.25">125%</button>
-            </div>
-            <div class="set-note">字小看不清就放大一档，笔记本小屏放大会挤，按自己屏幕调。缩放只影响这台播放主机，手机端的字号是另一套。</div>
-          </div>
-          <div class="set-group">
-            <div class="set-label">恢复</div>
-            <div class="set-actions">
-              <button type="button" class="ghost" id="btnResetLook">恢复默认外观</button>
-              <button type="button" class="ghost" id="btnResetAllPrefs">清空本机偏好</button>
-            </div>
-            <div class="set-note">「恢复默认外观」只把流光歌词、歌词翻译、缩放调回出厂值；「清空本机偏好」连窗口位置、下载目录一起忘掉。房间里的歌、队列、收藏都在服务器上，这两个按钮都不会动它们。</div>
-          </div>
-        </section>
-
-        <!-- 快捷键 -->
-        <section class="set-pane" data-pane="keys">
-          <div class="set-group">
-            <div class="set-label">键盘快捷键</div>
-            <div class="set-card">
-              <label class="set-toggle"><span>启用快捷键</span><input type="checkbox" id="setHotkeys"><i></i></label>
-            </div>
-            <div class="set-note">在搜索框、改歌单名这类输入框里打字时快捷键自动让路，不会把空格吃掉。方向和空格只在本窗口有焦点时生效，切到别的程序不会误触。</div>
-          </div>
-          <div class="set-group">
-            <div class="set-label">按键对照</div>
-            <div class="keys-table" id="keysTable"></div>
-            <div class="set-note">Esc 是全局的，浮层、控制室、沉浸模式都靠它一层层往回退，关不掉时会先退一层而不是直接全关。</div>
-          </div>
-        </section>
-
         <!-- 流光歌词 -->
         <section class="set-pane" data-pane="lyric">
           <div class="set-group">
@@ -503,27 +462,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
                 <button type="button" data-size="huge">特大</button>
               </div>
             </div>
-            <div class="set-row col"><span>字距</span>
-              <div class="set-seg" id="setLyricTrack">
-                <button type="button" data-track="tight">紧凑</button>
-                <button type="button" data-track="normal">标准</button>
-                <button type="button" data-track="loose">宽松</button>
-              </div>
-            </div>
-            <div class="set-row col"><span>辉光强度</span>
-              <div class="set-seg" id="setLyricGlow">
-                <button type="button" data-glow="weak">弱</button>
-                <button type="button" data-glow="mid">中</button>
-                <button type="button" data-glow="strong">强</button>
-              </div>
-            </div>
-            <div class="set-row col"><span>未唱部分</span>
-              <div class="set-seg" id="setLyricDim">
-                <button type="button" data-dim="faint">很暗</button>
-                <button type="button" data-dim="normal">标准</button>
-                <button type="button" data-dim="bold">亮一些</button>
-              </div>
-            </div>
+            <label class="set-toggle"><span>弹性滚动（换句带弹簧过渡）</span><input type="checkbox" id="setLyricSpring"><i></i></label>
             <div class="set-row col"><span>字体</span>
               <select class="set-select" id="setLyricFont" aria-label="歌词字体">
                 <option value="system">跟随界面（默认）</option>
@@ -548,7 +487,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
               <button type="button" class="ghost" id="btnLyricThemeColor">跟随主题色</button>
               <button type="button" class="ghost" id="btnLyricReset">恢复默认外观</button>
             </div>
-            <div class="set-note" id="setLyricNote">只管底栏这一条流光歌词：字号、字距、辉光、未唱部分亮度、字体、字色。整句会先摆出来，唱到哪亮到哪；没唱到的部分用你选的字色压暗显示。右缘的歌词翻译在「歌词翻译」页单独设置，两边互不影响。</div>
+            <div class="set-note" id="setLyricNote">底栏流光歌词用的是 AMLL 逐字引擎（与 YAQMC 同款）：底栏只显示当前这一句，横向铺开，逐字跳动、换句弹簧滚动，长句自动收字号不折行。字号、弹性开关、字体、字色都在这里调，改完当前句立刻变。右缘的歌词翻译在「歌词翻译」页单独设置，两边互不影响。</div>
           </div>
           <div class="set-group">
             <div class="set-label">时间对齐</div>
@@ -671,6 +610,60 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
           </div>
         </section>
 
+        <!-- 通用 -->
+        <section class="set-pane" data-pane="general">
+          <div class="set-group" id="groupLaunch">
+            <div class="set-label">启动与关闭</div>
+            <div class="set-card">
+              <label class="set-toggle" id="rowAutoLaunch"><span>开机自动启动</span><input type="checkbox" id="setAutoLaunch"><i></i></label>
+              <label class="set-toggle" id="rowCloseTray"><span>关闭窗口时收进托盘</span><input type="checkbox" id="setCloseTray"><i></i></label>
+            </div>
+            <div class="set-note" id="setLaunchNote">关掉窗口只是把窗口收进托盘，歌照放、房间照在，手机端不受影响；真要退出用托盘右键里的「退出 一起听」。托盘建不出来的时候会自动退回原来的退出确认框，不会把窗口藏丢。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">播放时</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>阻止电脑睡眠和息屏</span><input type="checkbox" id="setKeepAwake"><i></i></label>
+            </div>
+            <div class="set-note" id="setKeepAwakeNote">一起听经常一放就是一晚上，电脑一睡歌就断了，手机和电视那头跟着黑屏。只在你放歌的时候生效，暂停或停止会自动松开，不会让电脑一直醒着。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">界面缩放</div>
+            <div class="set-seg five" id="setUiScale">
+              <button type="button" data-scale="0.8">80%</button>
+              <button type="button" data-scale="0.9">90%</button>
+              <button type="button" data-scale="1">100%</button>
+              <button type="button" data-scale="1.1">110%</button>
+              <button type="button" data-scale="1.25">125%</button>
+            </div>
+            <div class="set-note">字小看不清就放大一档，笔记本小屏放大会挤，按自己屏幕调。缩放只影响这台播放主机，手机端的字号是另一套。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">恢复</div>
+            <div class="set-actions">
+              <button type="button" class="ghost" id="btnResetLook">恢复默认外观</button>
+              <button type="button" class="ghost" id="btnResetAllPrefs">清空本机偏好</button>
+            </div>
+            <div class="set-note">「恢复默认外观」只把流光歌词、歌词翻译、缩放调回出厂值；「清空本机偏好」连窗口位置、下载目录一起忘掉。房间里的歌、队列、收藏都在服务器上，这两个按钮都不会动它们。</div>
+          </div>
+        </section>
+
+        <!-- 快捷键 -->
+        <section class="set-pane" data-pane="keys">
+          <div class="set-group">
+            <div class="set-label">键盘快捷键</div>
+            <div class="set-card">
+              <label class="set-toggle"><span>启用快捷键</span><input type="checkbox" id="setHotkeys"><i></i></label>
+            </div>
+            <div class="set-note">在搜索框、改歌单名这类输入框里打字时快捷键自动让路，不会把空格吃掉。方向和空格只在本窗口有焦点时生效，切到别的程序不会误触。</div>
+          </div>
+          <div class="set-group">
+            <div class="set-label">按键对照</div>
+            <div class="keys-table" id="keysTable"></div>
+            <div class="set-note">Esc 是全局的，浮层、控制室、沉浸模式都靠它一层层往回退，关不掉时会先退一层而不是直接全关。</div>
+          </div>
+        </section>
+
         <!-- 下载 -->
         <section class="set-pane" data-pane="download">
           <div class="set-group">
@@ -704,7 +697,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
               <button type="button" class="ghost" id="btnRefreshCache">刷新</button>
               <button type="button" class="ghost" id="btnClearCache">清空缓存</button>
             </div>
-            <div class="set-note" id="cacheNote">换歌时提前把下一首整份下到本地，切歌就不用等外网。只在放歌时以 3MB/s 限速后台下载，不会抢正在播那首的带宽。</div>
+            <div class="set-note" id="cacheNote">换歌时提前把下一首整份下到本地，切歌就不用等外网。当前曲还在走外网直链时先让路，缓冲稳定后再以 1.5–3MB/s 限速后台下载，不会抢正在播那首的带宽。</div>
             <div class="cache-list" id="cacheRecent"></div>
           </div>
         </section>
@@ -713,7 +706,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
         <section class="set-pane" data-pane="about">
           <div class="set-group">
             <div class="about-head">
-              <div class="about-mark" aria-hidden="true">♪</div>
+              <div class="about-mark" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6.2l10-2v11.6"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15.8" r="2.5"/></svg></div>
               <div class="about-title">
                 <b>一起听</b>
                 <span id="aboutSub">局域网点歌房 · 桌面版</span>
@@ -767,7 +760,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
   <div class="login-mask hidden" id="adminLoginMask">
     <form class="login-card" id="adminLoginForm">
       <div class="login-head">
-        <span class="login-note">♪</span>
+        <span class="login-note"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6.2l10-2v11.6"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15.8" r="2.5"/></svg></span>
         <div><h3>管理员登录</h3><p>验证通过后才会打开控制室，正在播放的歌曲不会中断</p></div>
       </div>
       <label class="login-field"><span>账号</span><input id="adminLoginUser" autocomplete="username" placeholder="管理员账号"></label>
@@ -783,7 +776,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
   <!-- ── 浮层：控制室 iframe ── -->
   <div class="admin-overlay hidden" id="adminOverlay">
     <iframe id="adminFrame" title="控制室" allow="clipboard-write"></iframe>
-    <button class="admin-close" id="adminClose" aria-label="关闭控制室">✕</button>
+    <button class="admin-close" id="adminClose" aria-label="关闭控制室"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   </div>
 
   <!-- ── 沉浸模式：同源嵌入 TV 大屏，底层 cinema.html 仍持有 audio，不中断播放 ── -->
@@ -794,6 +787,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
   <!-- ── 退出确认：页面自绘毛玻璃浮层（替掉系统原生 MessageBox，深/浅色都跟着主题走） ── -->
   <div class="quit-layer hidden" id="quitOverlay" role="dialog" aria-modal="true" aria-labelledby="quitTitle">
     <div class="quit-card" id="quitCard">
+      <div class="quit-eyebrow">CONFIRM</div>
       <div class="quit-head">
         <span class="quit-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
@@ -817,6 +811,7 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
        点「前往下载」打开下载页，装好新版后提示自动消失。 -->
   <div class="quit-layer hidden" id="updLayer" role="dialog" aria-modal="true" aria-labelledby="updTitle">
     <div class="quit-card upd-card" id="updCard">
+      <div class="quit-eyebrow">UPDATE</div>
       <div class="quit-head">
         <span class="quit-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -837,12 +832,36 @@ if (/[?&]wco=1/.test(location.search)) document.documentElement.classList.add("w
     </div>
   </div>
 
+  <!-- ── r79 · 歌词搜索结果：点「找一下歌词」不再搜到就用，列出各平台的候选歌词（平台 / 歌名 /
+       歌手 / 专辑 / 时长 / 首句预览 + 与原曲的匹配标签），用户点「用这份」才存下来才生效；
+       用错了点歌词区右上角「删除歌词」恢复。 ── -->
+  <div class="quit-layer lyric-search-layer hidden" id="lyricSearchLayer" role="dialog" aria-modal="true" aria-labelledby="lyricSearchTitle">
+    <div class="quit-card lyric-search-card">
+      <div class="quit-eyebrow">LYRICS</div>
+      <div class="lyric-search-head">
+        <div class="lyric-search-heading">
+          <h3 class="quit-title" id="lyricSearchTitle">搜索歌词</h3>
+          <p class="lyric-search-sub" id="lyricSearchSub"></p>
+        </div>
+        <button type="button" class="sheet-x" id="lyricSearchClose" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="lyric-search-tip">挑一份和原曲对得上的（歌名、歌手、时长越接近越靠谱）。用错了随时可以点歌词区右上角的「删除歌词」恢复原样。</div>
+      <div class="lyric-search-list" id="lyricSearchList" aria-live="polite"></div>
+      <div class="lyric-search-foot">
+        <button type="button" class="ghost quit-btn" id="lyricSearchRetry">重新搜索</button>
+        <button type="button" class="ghost quit-btn" id="lyricSearchCloseBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast hidden" id="toast"></div>
   <div class="boot-error hidden" id="bootError"></div>
 </div>
 
-<script src="/lyrics.js?v=20261122-l6"></script>
+<script src="/lyrics.js?v=20261224-l7"></script>
 <script src="/blessing.js?v=20261122-b8"></script>
-<script type="module" src="/cinema.js?v=20261130-r47"></script>
+<script type="module" src="/cinema.js?v=20261230-r79"></script>
 </body>
 </html>

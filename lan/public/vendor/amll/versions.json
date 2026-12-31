@@ -1,0 +1,21 @@
+{
+  "amll": "0.5.2",
+  "packages": {
+    "@applemusic-like-lyrics/core": "0.5.2",
+    "@pixi/app": "7.4.3",
+    "@pixi/core": "7.4.3",
+    "@pixi/display": "7.4.3",
+    "@pixi/filter-blur": "7.4.3",
+    "@pixi/filter-bulge-pinch": "5.1.1",
+    "@pixi/filter-color-matrix": "7.4.3",
+    "@pixi/sprite": "7.4.3",
+    "@ungap/structured-clone": "1.3.3",
+    "bezier-easing": "3.0.0",
+    "gl-matrix": "4.0.0-beta.2"
+  },
+  "builder": "esbuild 0.25.12",
+  "sha256": {
+    "amll-core.bundle.mjs": "ae5d3eaf7b163be5cb1e0b0f7a4f14dc5f1cabdf813ad0401cb481da8cd053da",
+    "style.css": "f9066f1720756f2301efa3f8c09501be14037856573d44e8053228097b3e98a7"
+  }
+}

@@ -137,7 +137,8 @@ if (_dataRoot) {
 }
 
 const STARTUP_TIMEOUT_MS = 20000;
-const POLL_INTERVAL_MS = 200;
+// 后端通常 300–500ms 就绪：轮询间隔从 200ms 收到 80ms，少等一截「白屏但没窗口」的时间
+const POLL_INTERVAL_MS = 80;
 const SHUTDOWN_WAIT_MS = 400; // server.mjs 延时 80ms 后 close + db.close + exit(0)
 const SQLITE_FLAG = "--experimental-sqlite";
 // 访客地址要稳定：优先固定端口 3000（与防火墙脚本一致），被占用才回退随机端口。
@@ -152,6 +153,8 @@ let trayMaterialItem = null;
 let trayYieldItem = null;
 /** 材质单选项的模板对象（Menu 的 submenu.items 要到 buildFromTemplate 之后才存在）。 */
 let trayMaterialRadios = [];
+/** r72 · 歌词样式单选项（桌面歌词 / 歌词岛），同样是模板对象。 */
+let trayStyleRadios = [];
 let serverProcess = null;
 let serverPort = 0;
 let hostToken = "";
@@ -246,10 +249,33 @@ for (const stream of [process.stdout, process.stderr]) {
   });
 }
 
+/**
+ * 后端/壳层日志落盘到 lan-data/startup.log。
+ * 错误弹窗（「后端已停止自愈」「启动失败」）让用户去看这个文件；以前 pushLog 只写
+ * stdout 和内存里的 serverLog，弹窗指的路径根本不存在，用户机上出问题无从查起。
+ * 超过上限后整文件重写一次，避免长期运行把盘写满。
+ */
+const STARTUP_LOG_MAX_BYTES = 2 * 1024 * 1024;
+function appendStartupLog(tag, line) {
+  if (!dataDir) return;
+  try {
+    const file = path.join(dataDir, "startup.log");
+    try {
+      // 每次都查一下：超限就清空重来（长期运行也不会把盘写满）
+      if (fs.statSync(file).size > STARTUP_LOG_MAX_BYTES) fs.writeFileSync(file, "", "utf8");
+    } catch {
+      // 文件不存在时 statSync 会抛，忽略即可
+    }
+    fs.appendFileSync(file, `${new Date().toISOString()} [${tag}] ${line}\n`, "utf8");
+  } catch {}
+}
+
 function pushLog(tag, buf) {
   const text = Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf);
   for (const line of text.split(/\r?\n/)) {
-    if (line.trim()) serverLog.push(`[${tag}] ${line}`);
+    if (!line.trim()) continue;
+    serverLog.push(`[${tag}] ${line}`);
+    appendStartupLog(tag, line);
   }
   if (serverLog.length > 200) serverLog = serverLog.slice(-200);
   if (stdoutBroken) return;
@@ -470,7 +496,9 @@ function spawnServer(port) {
    *   - 超过次数弹原生错误框并写 startup.log —— 这时候确实需要人工介入。
    */
   child.on("exit", (code, signal) => {
-    if (shuttingDown || child.__yiqiExpectedExit) return;
+    // child !== serverProcess：启动重试/重启过程中主动换下来的旧进程，退出事件不能触发自愈，
+    // 否则会在新后端刚拉起（尚在启动中）时又去 restartBackend，两个后端抢同一端口/数据库。
+    if (shuttingDown || quitConfirmed || child.__yiqiExpectedExit || child !== serverProcess) return;
     pushLog("server", `后端异常退出 code=${code} signal=${signal || "-"}\n`);
     if (serverRestartCount >= MAX_SERVER_RESTARTS) {
       pushLog("server", `已连续重启 ${serverRestartCount} 次仍失败，停止自愈\n`);
@@ -517,8 +545,17 @@ async function restartBackend() {
   serverProcess = null;
   const port = await findFreePort(serverPort || DEFAULT_LAN_PORT);
   serverPort = port;
-  serverProcess = spawnServer(port);
-  await waitForState(port, STARTUP_TIMEOUT_MS);
+  const child = spawnServer(port);
+  serverProcess = child;
+  try {
+    await waitForState(port, STARTUP_TIMEOUT_MS);
+  } catch (error) {
+    // 重启失败的新进程是「预期外」的遗留：标记后收掉，别让它变成孤儿或被 exit 处理器再次计数
+    child.__yiqiExpectedExit = true;
+    killChildNow(child);
+    if (serverProcess === child) serverProcess = null;
+    throw error;
+  }
   const token = await readHostToken();
   if (token !== hostToken) {
     hostToken = token;
@@ -573,7 +610,7 @@ async function readHostToken() {
       const token = fs.readFileSync(file, "utf8").trim();
       if (token) return token;
     } catch {}
-    await sleep(100);
+    await sleep(40);
   }
   throw new Error(`未找到 host-token.txt：${file}`);
 }
@@ -597,6 +634,9 @@ async function startBackend() {
     } catch (error) {
       lastError = error;
       pushLog("boot", `第 ${attempt} 次启动失败：${error.message}\n`);
+      // 标记为预期退出再 kill：否则 exit 事件会在下一轮（新后端启动中）安排 800ms 自愈重启，
+      // 和 startBackend 自己的重试赛跑，出现两个后端进程。
+      if (serverProcess) serverProcess.__yiqiExpectedExit = true;
       killChildNow(serverProcess);
       serverProcess = null;
       await sleep(300);
@@ -625,6 +665,70 @@ async function stopServer() {
   }
   await sleep(SHUTDOWN_WAIT_MS);
   killChildNow(child);
+}
+
+/**
+ * 定时关闭（2026-12）：控制室/主机页设的「定时关闭」只是服务端里的一个时间戳，
+ * 网页自己不能关掉桌面程序，真正退出得由桌面壳执行。
+ * 每 5 秒看一眼 /api/state 的 scheduledShutdownAt，到点走正常退出流程
+ * （before-quit → stopServer → 进程退出，托盘/歌词窗一并收掉）。
+ */
+const SHUTDOWN_WATCH_INTERVAL_MS = 5000;
+let shutdownWatchTimer = null;
+// 本进程启动时刻：用来分辨「开机前就过期的旧定时任务」和「本次运行中到点的定时任务」
+const APP_LAUNCHED_AT = Date.now();
+
+/** 清掉服务端的定时关闭设置（到点退出前/发现是上一轮遗留的过期时间时调用）。 */
+async function clearScheduledShutdown() {
+  if (!serverPort) return;
+  try {
+    await fetch(`http://127.0.0.1:${serverPort}/api/host/shutdown-schedule`, {
+      method: "DELETE",
+      headers: { "x-host-token": hostToken },
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch {
+    // 清不掉也不要紧：下次启动时 scheduledAt <= APP_LAUNCHED_AT 还会再清一次
+  }
+}
+
+async function checkScheduledShutdown() {
+  if (shuttingDown || quitConfirmed || !serverPort) return;
+  try {
+    const response = await fetch(`http://127.0.0.1:${serverPort}/api/state`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    const scheduledAt = Number(data && data.scheduledShutdownAt) || 0;
+    if (!scheduledAt) return;
+    // 定时关闭到点后时间戳还留在库里：如果是本次启动之前就过期的旧任务（上一轮到点退出、
+    // 或关机前没来得及清），只清掉它，绝不能一启动就退出，否则软件以后永远打不开。
+    if (scheduledAt <= APP_LAUNCHED_AT) {
+      await clearScheduledShutdown();
+      return;
+    }
+    const serverTime = Number(data && data.serverTime) || 0;
+    if (!serverTime || serverTime < scheduledAt) return;
+    if (shuttingDown || quitConfirmed) return;
+    pushLog("shutdown", `到达定时关闭时间（${new Date(scheduledAt).toISOString()}），退出应用\n`);
+    traceStartup("shutdown", `scheduled ${new Date(scheduledAt).toISOString()}`);
+    quitConfirmed = true;
+    // 退出前把定时任务清掉，下次启动不会拿到这个已过去的时间
+    await clearScheduledShutdown();
+    app.quit();
+  } catch {
+    // 后端正在重启/退出时请求失败属正常，下一轮再看
+  }
+}
+
+function startShutdownWatch() {
+  if (shutdownWatchTimer) return;
+  shutdownWatchTimer = setInterval(() => {
+    void checkScheduledShutdown();
+  }, SHUTDOWN_WATCH_INTERVAL_MS);
+  shutdownWatchTimer.unref?.();
+  void checkScheduledShutdown();
 }
 
 function cinemaUrl() {
@@ -832,28 +936,53 @@ function showMainWindow() {
    skipTaskbar，载入 lan/public/desktop-lyrics.html。页面自己画字，
    窗口只剩「一块可以透出桌面」的矩形。
 
-   几个必须讲清楚的点：
+   几个必须讲清楚的点（r70 起窗口策略对齐 YAQMC lyrics-surfaces.ts /
+   lyrics-unlock.ts / windows-overlay-input.ts）：
    1. transparent:true 在 Windows 上不支持逐像素 alpha 命中测试 ——
-      整窗都是可点区域，透明的地方也会吃掉鼠标。所以「锁定」= 调
-      setIgnoreMouseEvents(true, {forward:true})，而不是靠 CSS。
-   2. 位置存的是「归一化比例」而不是绝对坐标：换分辨率、换 DPI、
-      换显示器都不会跑到屏幕外面去。
-   3. 拖动/缩放由页面把指针位移发上来，主进程改窗口 bounds。
-      Electron 没有「拖动透明窗口」的原生能力，页面里也没有标题栏。
+      整窗都是可点区域。锁定时按 YAQMC Option A：整窗
+      setIgnoreMouseEvents(true)（**不带** {forward:true}，forward 会把窗口
+      留在命中测试路径里、继续吃掉点击）+ setAlwaysOnTop(true,"floating")
+      （压在任务栏下）+ 探针给窗口加 WS_EX_NOACTIVATE（r77 起；不用 Electron
+      的 setFocusable(false)，它会在用户机上画出系统标题横条，见
+      applyLyricsNoActivate）；解锁时恢复 screen-saver 层 + 去掉
+      WS_EX_NOACTIVATE + 可缩放。解锁入口是右上角 42×42 的独立
+      小窗（desktop-lyrics-unlock.html，只在锁定时显示）和托盘。
+   2. 位置存绝对坐标（DIP）{x,y,width,height}，v3 格式；恢复时只认与某块
+      工作区重叠 ≥80×40 的位置，否则回默认位置（主屏水平居中、距底 72px）。
+      移动/缩放停下 350ms 写盘，关窗前立即写。
+   3. 拖动/缩放由页面把指针位移发上来，主进程改窗口 bounds；控制条上的
+      把手走 -webkit-app-region: drag 原生拖拽。只有解锁状态可缩放。
    4. 关掉主窗口时歌词窗**继续留着**（用户要的「边听边看词」）。
       但这只壳的规格是「所有窗口关闭即停服务并退出」，所以歌词窗
       还在时必须挡住 window-all-closed，由托盘「退出」或关掉歌词窗
       来结束。见 shouldKeepRunning()。
    5. 全屏让位：前台窗口铺满整块显示器时把歌词窗降回普通层（而不是
-      继续压在游戏/投屏上面）。判定靠原生探针拿物理像素矩形。
+      继续压在游戏/投屏上面；YAQMC 是全屏时隐藏，一起听保留「让位」
+      开关的既有语义）。判定靠原生探针拿物理像素矩形。让位期间解锁
+      小窗也一起隐藏。
    6. 材质背景：Win10 上用 SetWindowCompositionAttribute 开亚克力，
       同时给窗口设圆角 region，否则圆角面板外面会露四个方角。
    ============================================================ */
 
-const LYRIC_MIN_WIDTH = 420;
-const LYRIC_MIN_HEIGHT = 150;
-const LYRIC_DEFAULT_WIDTH = 980;
-const LYRIC_DEFAULT_HEIGHT = 220;
+// YAQMC LYRICS_SURFACE_GEOMETRY.desktop：940×190，最小 460×190（r70 起对齐）。
+const LYRIC_MIN_WIDTH = 460;
+const LYRIC_MIN_HEIGHT = 190;
+const LYRIC_DEFAULT_WIDTH = 940;
+const LYRIC_DEFAULT_HEIGHT = 190;
+// r72 · 歌词岛（YAQMC IslandSurface 风格，对应 LYRICS_SURFACE_GEOMETRY.island）：
+// 520×156、不可缩放；默认贴主屏工作区顶部居中（离顶 12px），像一条灵动岛。
+const LYRIC_ISLAND_WIDTH = 520;
+const LYRIC_ISLAND_HEIGHT = 156;
+const LYRIC_ISLAND_TOP_GAP = 12;
+const LYRIC_SURFACE_STYLES = ["desktop", "island"];
+/** YAQMC LYRICS_SURFACE_GEOMETRY_DEBOUNCE_MS：移动/缩放停下 350ms 再写盘。 */
+const LYRIC_GEOMETRY_DEBOUNCE_MS = 350;
+/** YAQMC lyrics-unlock.ts：解锁小窗 42×42，贴在歌词窗右上角内缩 14px。 */
+const LYRIC_UNLOCK_SIZE = 42;
+const LYRIC_UNLOCK_INSET = 14;
+/** YAQMC geometryOverlapsWorkArea：与工作区重叠至少 80×40 才认作「还看得见」。 */
+const LYRIC_OVERLAP_MIN_WIDTH = 80;
+const LYRIC_OVERLAP_MIN_HEIGHT = 40;
 
 /**
  * 材质档位。'none' 是纯透明（只有字），其余三档走原生合成：
@@ -866,26 +995,64 @@ const LYRIC_MATERIALS = ["none", "blur", "acrylic", "solid"];
 const LYRIC_MATERIAL_DEFAULT = "none";
 
 let lyricsPrefs = {
-  displayId: "",
-  x: 0.5,
-  y: 1,
-  width: LYRIC_DEFAULT_WIDTH,
-  height: LYRIC_DEFAULT_HEIGHT,
+  /**
+   * 绝对坐标（DIP）{ x, y, width, height }；null = 还没摆过位置，用 YAQMC 默认位置
+   * （主屏工作区水平居中、底边距工作区底 72px）。v1/v2 的「显示器 id + 归一化比例」
+   * 在 loadLyricsPrefs 里换算成绝对坐标迁过来。
+   */
+  geometry: null,
   locked: false,
   hasBackground: false,
   fontScale: 1,
+  /** r74 · 歌词岛自己的字号档位（0.8–1.9，默认 1）。桌面样式用 fontScale（0.5–1.9，按窗高自适应的大字），
+   *  两套互不影响：岛窗固定 520×156，套用桌面样式的 50% 会把 24px 的主句缩成 12px。 */
+  islandFontScale: 1,
   material: LYRIC_MATERIAL_DEFAULT,
   materialOpacity: 0.62,
   yieldToFullscreen: true,
+  /** YAQMC lineMode：'double' 当前行 + 下一行（默认），'single' 只显示当前行。 */
+  lineMode: "double",
+  /** r72 · 桌面歌词样式：'desktop' 桌面歌词（默认，940×190 可缩放）/ 'island' 歌词岛（520×156 固定胶囊）。 */
+  surfaceStyle: "desktop",
+  /** 歌词岛位置：{x,y}（尺寸固定 520×156）；null = 还没摆过 → 默认主屏顶部居中。 */
+  islandGeometry: null,
 };
 
 let lyricsPrefsWritable = true;
 let dragRemainder = { x: 0, y: 0 };
 let resizeRemainder = { x: 0, y: 0 };
 let lyricsMaterialTimer = null;
+let lyricsPopupReassertTimer = null;
+let lyricsGeometryTimer = null;
+/** 独立解锁小窗（锁定后歌词窗整窗穿透，只能靠它 / 托盘解锁）。 */
+let lyricsUnlockWindow = null;
+/** 主窗还没加载完就点了「设置」时先记下要打开的页，did-finish-load 再补发。 */
+let pendingOpenSettingsPane = "";
 
 function lyricsPrefsFile() {
   return path.join(app.getPath("userData"), "desktop-lyrics.json");
+}
+
+/** v1/v2 旧格式：显示器 id + 归一化比例 → 绝对 bounds（只在迁移时用一次）。 */
+function legacyGeometryFromPrefs(doc) {
+  let display = null;
+  if (typeof doc.displayId === "string" && doc.displayId) {
+    display = screen.getAllDisplays().find((item) => String(item.id) === doc.displayId) || null;
+  }
+  if (!display) display = screen.getPrimaryDisplay();
+  const { workArea } = display;
+  const width = Math.max(LYRIC_MIN_WIDTH, Math.min(Number(doc.width) || LYRIC_DEFAULT_WIDTH, workArea.width));
+  const height = Math.max(LYRIC_MIN_HEIGHT, Math.min(Number(doc.height) || LYRIC_DEFAULT_HEIGHT, workArea.height));
+  const nx = Math.min(1, Math.max(0, Number(doc.x)));
+  const ny = Math.min(1, Math.max(0, Number(doc.y)));
+  const spanX = Math.max(1, workArea.width - width);
+  const spanY = Math.max(1, workArea.height - height);
+  return {
+    x: workArea.x + Math.round(spanX * nx),
+    y: workArea.y + Math.round(spanY * ny),
+    width,
+    height,
+  };
 }
 
 /**
@@ -901,15 +1068,32 @@ function loadLyricsPrefs() {
     const doc = JSON.parse(raw);
     if (!doc || typeof doc !== "object") return;
     const next = { ...lyricsPrefs };
-    if (typeof doc.displayId === "string") next.displayId = doc.displayId;
-    if (Number.isFinite(Number(doc.x))) next.x = Math.min(1, Math.max(0, Number(doc.x)));
-    if (Number.isFinite(Number(doc.y))) next.y = Math.min(1, Math.max(0, Number(doc.y)));
-    if (Number.isFinite(Number(doc.width))) next.width = Math.max(LYRIC_MIN_WIDTH, Number(doc.width));
-    if (Number.isFinite(Number(doc.height))) next.height = Math.max(LYRIC_MIN_HEIGHT, Number(doc.height));
+    const g = doc.geometry;
+    const geometryValid =
+      g && typeof g === "object" &&
+      [g.x, g.y, g.width, g.height].every((value) => Number.isFinite(Number(value))) &&
+      Number(g.width) >= 1 && Number(g.height) >= 1;
+    if (geometryValid) {
+      next.geometry = {
+        x: Math.round(Number(g.x)),
+        y: Math.round(Number(g.y)),
+        width: Math.round(Number(g.width)),
+        height: Math.round(Number(g.height)),
+      };
+    } else if (
+      Number.isFinite(Number(doc.x)) && Number.isFinite(Number(doc.y)) &&
+      Number.isFinite(Number(doc.width)) && Number.isFinite(Number(doc.height))
+    ) {
+      next.geometry = legacyGeometryFromPrefs(doc);
+    }
     if (typeof doc.locked === "boolean") next.locked = doc.locked;
     if (typeof doc.hasBackground === "boolean") next.hasBackground = doc.hasBackground;
     if (Number.isFinite(Number(doc.fontScale))) {
       next.fontScale = Math.min(1.9, Math.max(0.5, Number(doc.fontScale)));
+    }
+    // r74 · 歌词岛字号档位（0.8–1.9）。老文件没有这个字段 → 保持默认 1，不再受被压小的 fontScale 牵连。
+    if (Number.isFinite(Number(doc.islandFontScale))) {
+      next.islandFontScale = Math.min(1.9, Math.max(0.8, Number(doc.islandFontScale)));
     }
     // v2 字段。v1 文件里没有 material，靠 hasBackground 迁移一次：
     // 老用户开着「背景板」就给他 solid（CSS 半透明板），观感与旧版一致，
@@ -923,6 +1107,13 @@ function loadLyricsPrefs() {
       next.materialOpacity = Math.min(0.92, Math.max(0.15, Number(doc.materialOpacity)));
     }
     if (typeof doc.yieldToFullscreen === "boolean") next.yieldToFullscreen = doc.yieldToFullscreen;
+    if (doc.lineMode === "single" || doc.lineMode === "double") next.lineMode = doc.lineMode;
+    // r72：老文件没有 surfaceStyle → 保持默认 'desktop'，老用户观感不变。
+    if (LYRIC_SURFACE_STYLES.includes(doc.surfaceStyle)) next.surfaceStyle = doc.surfaceStyle;
+    const ig = doc.islandGeometry;
+    if (ig && typeof ig === "object" && Number.isFinite(Number(ig.x)) && Number.isFinite(Number(ig.y))) {
+      next.islandGeometry = { x: Math.round(Number(ig.x)), y: Math.round(Number(ig.y)) };
+    }
     lyricsPrefs = next;
   } catch (error) {
     lyricsPrefsWritable = false;
@@ -935,50 +1126,146 @@ function saveLyricsPrefs() {
   const file = lyricsPrefsFile();
   const tmp = `${file}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ version: 2, ...lyricsPrefs }, null, 2), "utf8");
+    fs.writeFileSync(tmp, JSON.stringify({ version: 3, ...lyricsPrefs }, null, 2), "utf8");
     fs.renameSync(tmp, file);
   } catch (error) {
     pushLog("lyrics", `桌面歌词偏好写入失败：${error.message}\n`);
   }
 }
 
-/**
- * 归一化比例 → 目标显示器工作区里的绝对 bounds。
- * 记住的是 displayId + 比例，所以换扩展屏顺序、改分辨率都不会把窗口
- * 丢到屏幕外；找不到原来的显示器（拔掉了）就退回主屏。
- */
-function lyricsBoundsFromPrefs() {
-  let display = null;
-  if (lyricsPrefs.displayId) {
-    display = screen.getAllDisplays().find((item) => String(item.id) === lyricsPrefs.displayId) || null;
-  }
-  if (!display) display = screen.getPrimaryDisplay();
-  const { workArea } = display;
-  const width = Math.max(LYRIC_MIN_WIDTH, Math.min(lyricsPrefs.width, workArea.width));
-  const height = Math.max(LYRIC_MIN_HEIGHT, Math.min(lyricsPrefs.height, workArea.height));
-  const spanX = Math.max(1, workArea.width - width);
-  const spanY = Math.max(1, workArea.height - height);
-  const x = workArea.x + Math.round(spanX * lyricsPrefs.x);
-  const y = workArea.y + Math.round(spanY * lyricsPrefs.y);
-  return { x, y, width, height };
+/* ---------- 几何（YAQMC lyrics-surfaces.ts 桌面窗规则） ---------- */
+
+function lyricsGeometryOverlaps(geometry, area) {
+  const overlapWidth = Math.min(geometry.x + geometry.width, area.x + area.width) - Math.max(geometry.x, area.x);
+  const overlapHeight = Math.min(geometry.y + geometry.height, area.y + area.height) - Math.max(geometry.y, area.y);
+  return overlapWidth >= LYRIC_OVERLAP_MIN_WIDTH && overlapHeight >= LYRIC_OVERLAP_MIN_HEIGHT;
 }
 
-/** 绝对 bounds → 归一化比例（夹在 0..1，窗口拖出屏幕也会被拉回来）。 */
-function rememberLyricsBounds(bounds) {
-  const display = screen.getDisplayMatching(bounds);
-  const area = display.workArea;
-  const spanX = Math.max(1, area.width - bounds.width);
-  const spanY = Math.max(1, area.height - bounds.height);
-  lyricsPrefs.displayId = String(display.id);
-  lyricsPrefs.x = Math.min(1, Math.max(0, (bounds.x - area.x) / spanX));
-  lyricsPrefs.y = Math.min(1, Math.max(0, (bounds.y - area.y) / spanY));
-  lyricsPrefs.width = bounds.width;
-  lyricsPrefs.height = bounds.height;
+/** YAQMC clampToWorkArea：尺寸夹进工作区，位置夹进工作区原点与右/下边。 */
+function clampLyricsToWorkArea(geometry, area) {
+  const width = Math.min(Math.max(1, Math.round(geometry.width)), Math.max(1, Math.round(area.width)));
+  const height = Math.min(Math.max(1, Math.round(geometry.height)), Math.max(1, Math.round(area.height)));
+  const maxX = area.x + area.width - width;
+  const maxY = area.y + area.height - height;
+  return {
+    x: Math.min(Math.max(Math.round(geometry.x), area.x), Math.max(area.x, maxX)),
+    y: Math.min(Math.max(Math.round(geometry.y), area.y), Math.max(area.y, maxY)),
+    width,
+    height,
+  };
+}
+
+/** r72：当前歌词样式（老偏好 / 坏值一律回落桌面歌词）。 */
+function lyricsStyle() {
+  return LYRIC_SURFACE_STYLES.includes(lyricsPrefs.surfaceStyle) ? lyricsPrefs.surfaceStyle : "desktop";
+}
+
+/** 当前样式对应的已保存几何：desktop 用 geometry（带宽高）；island 用 islandGeometry（只存 x/y）。 */
+function savedLyricsGeometry(style = lyricsStyle()) {
+  if (style === "island") {
+    const ig = lyricsPrefs.islandGeometry;
+    return ig
+      ? { x: ig.x, y: ig.y, width: LYRIC_ISLAND_WIDTH, height: LYRIC_ISLAND_HEIGHT }
+      : null;
+  }
+  return lyricsPrefs.geometry;
+}
+
+/** 把窗口当前 bounds 记进对应样式的偏好字段（不写盘，调用方决定何时 saveLyricsPrefs）。 */
+function rememberLyricsBounds(bounds, style = lyricsStyle()) {
+  if (!bounds) return;
+  if (style === "island") {
+    lyricsPrefs.islandGeometry = { x: Math.round(bounds.x), y: Math.round(bounds.y) };
+    return;
+  }
+  lyricsPrefs.geometry = withLyricsMinimums({ ...bounds, width: bounds.width, height: bounds.height }, "desktop");
+}
+
+function withLyricsMinimums(geometry, style = "desktop") {
+  if (style === "island") {
+    // 歌词岛尺寸固定 520×156，只保留用户拖到的位置。
+    return {
+      x: Math.round(geometry.x),
+      y: Math.round(geometry.y),
+      width: LYRIC_ISLAND_WIDTH,
+      height: LYRIC_ISLAND_HEIGHT,
+    };
+  }
+  return {
+    x: Math.round(geometry.x),
+    y: Math.round(geometry.y),
+    width: Math.max(LYRIC_MIN_WIDTH, Math.round(geometry.width)),
+    height: Math.max(LYRIC_MIN_HEIGHT, Math.round(geometry.height)),
+  };
+}
+
+/**
+ * YAQMC defaultLyricsSurfaceGeometry：
+ *  - desktop：主屏工作区水平居中，底边距工作区底 72px（给任务栏 / Dock 留余量），
+ *    窗口 940×190 在 1080p 上落在屏幕下方正中。
+ *  - island：主屏工作区顶部居中，离顶 12px，窗口 520×156。
+ */
+function defaultLyricsGeometry(area, style = "desktop") {
+  if (style === "island") {
+    const width = Math.min(LYRIC_ISLAND_WIDTH, Math.max(1, Math.round(area.width)));
+    const height = Math.min(LYRIC_ISLAND_HEIGHT, Math.max(1, Math.round(area.height)));
+    const x = area.x + Math.round(Math.max(0, area.width - width) * 0.5);
+    const y = area.y + Math.min(LYRIC_ISLAND_TOP_GAP, Math.max(0, area.height - height));
+    return clampLyricsToWorkArea({ x, y, width, height }, area);
+  }
+  const width = Math.min(LYRIC_DEFAULT_WIDTH, Math.max(LYRIC_MIN_WIDTH, area.width));
+  const height = Math.min(LYRIC_DEFAULT_HEIGHT, Math.max(LYRIC_MIN_HEIGHT, area.height));
+  const x = area.x + Math.round(Math.max(0, area.width - width) * 0.5);
+  const y = area.y + Math.max(0, area.height - height) - 72;
+  return clampLyricsToWorkArea({ x, y, width, height }, area);
+}
+
+/**
+ * 保存过且仍与某块显示器工作区重叠 ≥80×40 → 夹进那块工作区；
+ * 否则（第一次启动 / 显示器被拔掉 / 存的位置完全在屏外）回默认位置。
+ */
+function resolveLyricsGeometry(saved, style = "desktop") {
+  const areas = screen.getAllDisplays().map((display) => display.workArea);
+  const candidate = saved ? withLyricsMinimums(saved, style) : null;
+  if (candidate) {
+    const area = areas.find((item) => lyricsGeometryOverlaps(candidate, item));
+    if (area) return clampLyricsToWorkArea(candidate, area);
+  }
+  return defaultLyricsGeometry(screen.getPrimaryDisplay().workArea, style);
+}
+
+function cancelLyricsGeometryPersist() {
+  if (lyricsGeometryTimer) {
+    clearTimeout(lyricsGeometryTimer);
+    lyricsGeometryTimer = null;
+  }
+}
+
+/** 当前 bounds 立即记进偏好并写盘（拖动/缩放结束、关窗前用）。 */
+function persistLyricsGeometryNow() {
+  cancelLyricsGeometryPersist();
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  rememberLyricsBounds(lyricsWindow.getBounds());
   saveLyricsPrefs();
+}
+
+/** 移动/缩放过程中每次只重置 350ms 防抖计时器，停下后写一次。 */
+function scheduleLyricsGeometryPersist() {
+  cancelLyricsGeometryPersist();
+  lyricsGeometryTimer = setTimeout(() => {
+    lyricsGeometryTimer = null;
+    if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+    rememberLyricsBounds(lyricsWindow.getBounds());
+    saveLyricsPrefs();
+  }, LYRIC_GEOMETRY_DEBOUNCE_MS);
 }
 
 function lyricsPageUrl() {
   return `http://127.0.0.1:${serverPort}/desktop-lyrics.html`;
+}
+
+function lyricsUnlockPageUrl() {
+  return `http://127.0.0.1:${serverPort}/desktop-lyrics-unlock.html`;
 }
 
 /* ---------- 材质背景 ---------- */
@@ -1004,24 +1291,169 @@ async function clearLyricsMaterial(handle) {
 }
 
 /**
- * 给歌词窗补 WS_POPUP 样式位。
+ * 把歌词窗钉成「纯弹出窗」（r70 起；r73 改幂等自愈；r76 起连 frame 位一起清，但不碰 DWM）。
  *
- * 这个问题只在真机上看得到：Electron 建出来的无边框透明窗，样式位里没有
- * WS_POPUP，Windows 就按「overlapped 顶层窗」对待，在客户区上方画一条
- * 约 25px 的非客户区标题条（浅灰底 + 窗口标题文字）。于是桌面歌词顶上
- * 永远挂着一条「桌面歌词」的灰条，压着歌词还挡视线。
+ * 背景：桌面歌词窗是 Electron 的无边框透明窗。r70 发现它建出来样式位只有
+ * 0x04000000（WS_CLIPSIBLINGS，连 WS_POPUP 都没有），于是让探针补 WS_POPUP
+ * 并 SWP_FRAMECHANGED；r73 起看门狗每 800ms 再补一次（幂等），防止 Electron
+ * 的 setResizable 把缓存样式写回时把位刷掉（r77 起不再调 setFocusable）。
  *
- * 标题设空、thickFrame 关掉都试过，去不掉 —— 因为问题不在 caption 位，
- * 而在缺 popup 位。补上 popup 位并让系统重算非客户区即可。探针里只加位
- * 不清位，避免动到 Electron 自己的命中测试。失败了也不影响别的功能。
+ * r76 · 探针 popup 每次只做两件事（见 window-probe.cs Popup）：
+ *   ① 清掉 WS_CAPTION|WS_THICKFRAME|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX；
+ *   ② 置 WS_POPUP；有变化才 SetWindowPos(SWP_FRAMECHANGED)。
+ * r75 曾额外让探针设置「DWM 非客户区渲染策略 = 禁用」（DWM 的 NCRENDERING_POLICY
+ * 属性），想压住用户机上的 520×23 浅色横条，结果把透明窗的逐像素透明弄坏了：整窗
+ * 变成不透明深灰 #2B2B2B、有时是纯黑，用户截图里的「黑边 / 灰底」就是它 —— r76
+ * 撤掉，样式位清理保留。
+ *
+ * r77 · 横条真凶找到了：不是样式位脏，也不是 DWM —— 是 Electron 的
+ * setFocusable(false) 这条调用路径（外置探针写同一个 WS_EX_NOACTIVATE 位不出横条，
+ * 调一次 setFocusable(false) 半秒内就出，且锁存；见 applyLyricsNoActivate）。
+ * r77 起锁定不再调它，改用探针加 / 去位；这里的 popup 清理保留当兜底（干净时回 OK）。
+ *
+ * 返回约定：探针回 "OK" = 本来干净；回 "FIXED|<旧style>|<新style>" = 这次真的
+ * 清过（写一行启动日志，限频 60s，方便下次从 startup.log 看出样式是被什么时机
+ * 刷脏的）；其余 = 失败 / 探针无响应（静默轮也限频记一行，便于看出探针是否掉线）。
  */
-async function applyLyricsPopupStyle() {
-  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+let lyricsPopupWarned = false;
+let lyricsPopupFixedLogAt = 0;
+let lyricsPopupErrorLogAt = 0;
+
+async function applyLyricsPopupStyle({ quiet = false } = {}) {
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return false;
+  if (!probeProcess || !probeAvailable) return false;
   const handle = nativeHandleOf(lyricsWindow);
-  if (!handle) return;
+  if (!handle) return false;
   const result = await probeCall(`popup|${handle}`);
-  if (result !== "OK") {
+  if (result === "OK") {
+    lyricsPopupWarned = false;
+    return true;
+  }
+  if (result.startsWith("FIXED|")) {
+    lyricsPopupWarned = false;
+    const now = Date.now();
+    if (now - lyricsPopupFixedLogAt > 60000) {
+      lyricsPopupFixedLogAt = now;
+      pushLog("probe", `歌词窗样式已清理（${result}）\n`);
+    }
+    return true;
+  }
+  if (!quiet && !lyricsPopupWarned) {
+    lyricsPopupWarned = true;
     pushLog("probe", `歌词窗 popup 样式设置失败：${result || "无响应"}\n`);
+    return false;
+  }
+  const now = Date.now();
+  if (now - lyricsPopupErrorLogAt > 60000) {
+    lyricsPopupErrorLogAt = now;
+    pushLog("probe", `歌词窗 popup 样式设置失败：${result || "无响应"}\n`);
+  }
+  return false;
+}
+
+/**
+ * r77 · 「锁定后不抢焦点」：让探针给歌词窗加 / 去 WS_EX_NOACTIVATE（0x08000000）。
+ *
+ * 为什么不直接用 Electron 的 setFocusable(false/true)：
+ *   用户机（2560×1440、Win10，系统标题条是浅银蓝渐变）上，歌词窗一旦调过
+ *   setFocusable(false)，0.1~0.5 秒内窗口顶部就会多出一条 520×23 的浅色横条
+ *   （r72 之前它上面还带着旧标题「桌面歌词」，r73 起标题清空了，只剩空条），
+ *   而且锁存到窗口销毁 / 换样式重建才消失；解锁再调 setFocusable(true) 也抹不掉。
+ *   沙盒隔离实验（r76 真包 + hook，5 次复现）：
+ *     - 只 setIgnoreMouseEvents(true)，或只让外部进程 SetWindowLongPtr 加
+ *       WS_EX_NOACTIVATE（ex 样式变成一模一样的 08080028），等 8 秒 → 都没有横条；
+ *     - 同一窗口随后调一次 Electron setFocusable(false) → 横条 0.5 秒内出现。
+ *   窗口样式位全程干净（style=94000000 无 caption 位、DWM nc=0），所以问题在
+ *   Electron 那条调用路径本身，不在 NOACTIVATE 这个位上。
+ * 做法（对齐 YAQMC 由原生侧管输入 / 焦点的路子）：窗口按普通可聚焦窗创建
+ * （focusable:true），锁定时由探针异步 SetWindowLongPtr 加位、解锁时去位。
+ * 探针是常驻子进程 + 异步 stdio，不会像 spawnSync 那样卡死主线程（跨进程
+ * SetWindowLongPtr 要等窗口属主线程应答）。
+ * 返回值：OK = 已是目标状态；FIXED|<旧ex>|<新ex> = 这次改过；其余 = 失败。
+ */
+let lyricsNoActivateWarned = false;
+
+async function applyLyricsNoActivate(on) {
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return false;
+  if (!probeProcess || !probeAvailable) return false;
+  const handle = nativeHandleOf(lyricsWindow);
+  if (!handle) return false;
+  const result = await probeCall(`noactivate|${handle}|${on ? 1 : 0}`);
+  if (result === "OK" || result.startsWith("FIXED|")) {
+    lyricsNoActivateWarned = false;
+    return true;
+  }
+  if (!lyricsNoActivateWarned) {
+    lyricsNoActivateWarned = true;
+    pushLog("probe", `歌词窗焦点样式设置失败：${result || "无响应"}\n`);
+  }
+  return false;
+}
+
+/**
+ * r79 · 横条自愈：歌词窗可见时只要「前台窗口」一变（点桌面 / 点别的窗口 / 切任务栏），
+ * 0.4 秒内窗口顶部就会被系统画上一条 520×23 的经典「非活动标题栏」渐变横条
+ * （InactiveTitle → GradientInactiveTitle，高 22 + 边框 1）并锁存 —— 样式位
+ * （94000000）、扩展样式、DWM 属性全程不变，所以 popup / noactivate 都看不见它。
+ * r79 沙盒实测（真包 + hook + 真实鼠标点击，逐帧抓屏）：
+ *   - 只 hover / 只把鼠标移出窗口 / 只点歌词窗自己 → 不出横条；
+ *   - 歌词窗可见时点一下桌面（前景从一起听主窗切到桌面）→ 0.4 秒内出现，锁存；
+ *   - 出现后唯一能抹掉的是让窗口重算一次非客户区：SetWindowPos(SWP_FRAMECHANGED)
+ *     （探针 heal）；调完横条立刻消失，卡片内容、几何、z 序都不变。
+ * 做法：看门狗里每 250ms 问一次探针当前前台窗口（probe），hwnd 一变就 heal，
+ * 350ms 后再补一次（覆盖系统慢半拍）；另有 5 秒兜底，万一还有没走到「前台切换」
+ * 的触发源，横条最多留 5 秒。锁定态（WS_EX_NOACTIVATE）同样适用。
+ */
+let lyricsForegroundHwnd = 0;
+let lyricsForegroundTimer = null;
+let lyricsForegroundBusy = false;
+let lyricsHealRetryTimer = null;
+let lyricsHealBackstopAt = 0;
+let lyricsHealFailLogAt = 0;
+
+async function healLyricsFrame() {
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return false;
+  if (!lyricsVisible || !lyricsWindow.isVisible()) return false;
+  if (!probeProcess || !probeAvailable) return false;
+  const handle = nativeHandleOf(lyricsWindow);
+  if (!handle) return false;
+  const result = await probeCall(`heal|${handle}`);
+  if (result === "OK") return true;
+  const now = Date.now();
+  if (now - lyricsHealFailLogAt > 60000) {
+    lyricsHealFailLogAt = now;
+    pushLog("probe", `歌词窗非客户区重算失败：${result || "无响应"}\n`);
+  }
+  return false;
+}
+
+function healLyricsFrameSoon() {
+  void healLyricsFrame();
+  if (lyricsHealRetryTimer) clearTimeout(lyricsHealRetryTimer);
+  lyricsHealRetryTimer = setTimeout(() => {
+    lyricsHealRetryTimer = null;
+    void healLyricsFrame();
+  }, 350);
+}
+
+async function pollLyricsForeground() {
+  if (lyricsForegroundBusy) return;
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  if (!lyricsVisible || !lyricsWindow.isVisible()) return;
+  if (!probeProcess || !probeAvailable) return;
+  lyricsForegroundBusy = true;
+  try {
+    const sample = parseProbeLine(await probeCall("probe", 600));
+    if (!sample || !sample.hwnd) return;
+    if (!lyricsForegroundHwnd) {
+      lyricsForegroundHwnd = sample.hwnd;
+      return;
+    }
+    if (sample.hwnd === lyricsForegroundHwnd) return;
+    lyricsForegroundHwnd = sample.hwnd;
+    healLyricsFrameSoon();
+  } finally {
+    lyricsForegroundBusy = false;
   }
 }
 
@@ -1034,6 +1466,13 @@ async function applyLyricsMaterial() {
   if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
   const handle = nativeHandleOf(lyricsWindow);
   if (!handle) return;
+
+  // r72 · 歌词岛自带 CSS 玻璃卡片（圆角 24 + 背景模糊由页面自己画），
+  // 不走原生材质 / 圆角 region：否则卡片外圈会透出合成底色，圆角也对不上。
+  if (lyricsStyle() === "island") {
+    await clearLyricsMaterial(handle);
+    return;
+  }
 
   const material = LYRIC_MATERIALS.includes(lyricsPrefs.material)
     ? lyricsPrefs.material
@@ -1168,9 +1607,12 @@ async function refreshLyricsTopmost() {
     // 降层后仍要保证「不抢焦点、不进任务栏」，只是不再盖住别的窗口。
     lyricsWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
   } else {
-    lyricsWindow.setAlwaysOnTop(true, "screen-saver");
+    // 恢复层位走统一的锁定策略：解锁回 screen-saver，锁定回 floating（YAQMC）。
+    applyLyricsInputPolicy();
     lyricsWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
+  // 让位期间解锁小窗跟着藏起来，回到桌面前再恢复。
+  syncLyricsUnlockOverlay();
   // 把让位状态告诉页面：让位期间面板会淡一点，回到桌面前再恢复。
   pushLyricsSettings();
 }
@@ -1182,8 +1624,24 @@ function startLyricsWatchdog() {
   // 但 Electron 侧的 setAlwaysOnTop 是系统调用，没必要更密）。
   lyricsWatchdogTimer = setInterval(() => {
     void refreshLyricsTopmost();
+    // r73/r76 · 自愈：样式位若被 Electron 刷回去（setResizable 等）或被
+    // 外部加上 frame 位，下一轮就清掉并补回 WS_POPUP。干净时探针直接回 OK。
+    void applyLyricsPopupStyle({ quiet: true });
+    // r77 · 锁定时每轮确认一次 WS_EX_NOACTIVATE 还在（同样幂等，在就回 OK）。
+    if (lyricsPrefs.locked) void applyLyricsNoActivate(true);
+    // r79 · 5 秒兜底：非客户区重算一次（见 healLyricsFrame）。
+    const now = Date.now();
+    if (now - lyricsHealBackstopAt >= 5000) {
+      lyricsHealBackstopAt = now;
+      void healLyricsFrame();
+    }
   }, 800);
+  // r79 · 前台窗口一变就 heal（250ms 轮询，探针一次 stdio 往返几乎无成本）。
+  if (!lyricsForegroundTimer) {
+    lyricsForegroundTimer = setInterval(() => void pollLyricsForeground(), 250);
+  }
   void refreshLyricsTopmost();
+  void applyLyricsPopupStyle({ quiet: true });
 }
 
 function stopLyricsWatchdog() {
@@ -1191,6 +1649,17 @@ function stopLyricsWatchdog() {
     clearInterval(lyricsWatchdogTimer);
     lyricsWatchdogTimer = null;
   }
+  if (lyricsForegroundTimer) {
+    clearInterval(lyricsForegroundTimer);
+    lyricsForegroundTimer = null;
+  }
+  if (lyricsHealRetryTimer) {
+    clearTimeout(lyricsHealRetryTimer);
+    lyricsHealRetryTimer = null;
+  }
+  lyricsForegroundHwnd = 0;
+  lyricsForegroundBusy = false;
+  lyricsHealBackstopAt = 0;
   lyricsYielded = false;
 }
 
@@ -1202,32 +1671,220 @@ function pushLyricsSettings() {
       locked: lyricsPrefs.locked,
       hasBackground: lyricsPrefs.hasBackground,
       fontScale: lyricsPrefs.fontScale,
+      islandFontScale: lyricsPrefs.islandFontScale,
       material: lyricsPrefs.material,
       materialOpacity: lyricsPrefs.materialOpacity,
       yieldToFullscreen: lyricsPrefs.yieldToFullscreen,
       yielded: lyricsYielded,
       probeAvailable,
+      lineMode: lyricsPrefs.lineMode,
+      surfaceStyle: lyricsStyle(),
     },
   };
   lyricsWindow.webContents.send("host:message", JSON.stringify(payload));
 }
 
+/* ---------- 锁定 / 解锁（YAQMC Option A：整窗穿透 + 独立解锁小窗） ---------- */
+
+/**
+ * 锁定策略（YAQMC lockLyricsSurface / applyLockedSurfaceInput；r77 起焦点位走探针）：
+ *   锁：setResizable(false) → setAlwaysOnTop(true,"floating")（压在任务栏下）→
+ *       setIgnoreMouseEvents(true)（**不传** forward）→ 探针加 WS_EX_NOACTIVATE
+ *   解：setIgnoreMouseEvents(false) → setSkipTaskbar(true)（Windows 上切可聚焦会
+ *       把 skipTaskbar 清掉，所以每次解锁都补一次）→ setResizable(非歌词岛)
+ *       → setAlwaysOnTop(true,"screen-saver") → 探针去 WS_EX_NOACTIVATE
+ * r77 · 这里不再调 Electron 的 setFocusable(false/true)：它是用户机上那条 520×23
+ * 浅色系统横条的唯一触发源（见 applyLyricsNoActivate）。WS_EX_NOACTIVATE 改由探针
+ * 异步加 / 去，最终 ex 样式位与原来完全一致（08080028），「不抢焦点」语义不变。
+ * 让位（全屏）期间不抬层，由 refreshLyricsTopmost 回到桌面时再调本函数恢复。
+ */
 function applyLyricsInputPolicy() {
-  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
-  // 锁定 = 鼠标穿透。forward:true 让 Windows 仍把移动事件转给下层窗口，
-  // 悬停效果不会「卡住」；代价是这一窗彻底不吃点击。
-  lyricsWindow.setIgnoreMouseEvents(Boolean(lyricsPrefs.locked), { forward: true });
   if (trayLockItem) trayLockItem.checked = Boolean(lyricsPrefs.locked);
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  if (lyricsPrefs.locked) {
+    lyricsWindow.setResizable(false);
+    lyricsWindow.setAlwaysOnTop(true, "floating");
+    // forward:true 会把窗口留在 Windows 的命中测试路径里、继续吃掉点击，
+    // 所以锁定必须是「真穿透」：不传 options（YAQMC SURF-02）。
+    lyricsWindow.setIgnoreMouseEvents(true);
+  } else {
+    lyricsWindow.setIgnoreMouseEvents(false);
+    lyricsWindow.setSkipTaskbar(true);
+    // r72：歌词岛尺寸固定 520×156，任何时候都不允许拖拽缩放。
+    lyricsWindow.setResizable(lyricsStyle() !== "island");
+    if (!lyricsYielded) lyricsWindow.setAlwaysOnTop(true, "screen-saver");
+  }
+  // r77 · 不抢焦点（WS_EX_NOACTIVATE）交给探针：锁上加、解锁去（幂等）。
+  void applyLyricsNoActivate(Boolean(lyricsPrefs.locked));
+  // r73 · setResizable 会用 Electron 缓存的样式整块覆盖 GWL_STYLE，
+  // 探针补的 WS_POPUP 可能被一起刷掉（r76 起探针顺手把 frame 位清掉，不碰 DWM；
+  // 清过会写进启动日志）。策略落完立刻补一次。
+  void applyLyricsPopupStyle({ quiet: true });
+}
+
+/** YAQMC unlockOverlayBounds：解锁圆钮贴在歌词窗右上角，内缩 14px。 */
+function lyricsUnlockBounds(surfaceBounds) {
+  return {
+    x: surfaceBounds.x + surfaceBounds.width - LYRIC_UNLOCK_SIZE - LYRIC_UNLOCK_INSET,
+    y: surfaceBounds.y + LYRIC_UNLOCK_INSET,
+    width: LYRIC_UNLOCK_SIZE,
+    height: LYRIC_UNLOCK_SIZE,
+  };
+}
+
+function createLyricsUnlockWindow() {
+  if (lyricsUnlockWindow && !lyricsUnlockWindow.isDestroyed()) return lyricsUnlockWindow;
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return null;
+  const bounds = lyricsUnlockBounds(lyricsWindow.getBounds());
+  // YAQMC lyricsUnlockCreateOptions：42×42、透明、无边框、不可缩放、不抢焦点、
+  // 不进任务栏；preload 只暴露一个「解锁」能力。
+  // r77 · 这里直接按可聚焦窗创建，不再「先 focusable:false 再 setFocusable(true)」：
+  // 和歌词窗一样，Electron 的 focusable:false / setFocusable 路径会让窗口顶部多出
+  // 一条系统标题条（图标旁带页面标题「解锁桌面歌词」，沙盒 r77 实测），而且
+  // 连歌词窗也会被一起画上横条。创建即 focusable:true 后点击照常派发；
+  // 显示走 showInactive，不抢焦点。
+  lyricsUnlockWindow = new BrowserWindow({
+    ...bounds,
+    minWidth: LYRIC_UNLOCK_SIZE,
+    maxWidth: LYRIC_UNLOCK_SIZE,
+    minHeight: LYRIC_UNLOCK_SIZE,
+    maxHeight: LYRIC_UNLOCK_SIZE,
+    title: "",
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: true,
+    webPreferences: {
+      preload: path.join(__dirname, "unlock-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+  lyricsUnlockWindow.setAlwaysOnTop(true, "screen-saver");
+  lyricsUnlockWindow.once("ready-to-show", () => {
+    // 首次显示时页面可能还没画完：就绪后再确认一次位置并抬到最上层。
+    if (shouldShowLyricsUnlock()) showLyricsUnlockOverlay();
+  });
+  lyricsUnlockWindow.on("closed", () => {
+    lyricsUnlockWindow = null;
+  });
+  void lyricsUnlockWindow.loadURL(lyricsUnlockPageUrl());
+  return lyricsUnlockWindow;
+}
+
+/** YAQMC applyUnlockOverlayInput + showOverlayInactive + moveTop。 */
+function showLyricsUnlockOverlay() {
+  const win = createLyricsUnlockWindow();
+  if (!win || win.isDestroyed() || !lyricsWindow || lyricsWindow.isDestroyed()) return;
+  win.setBounds(lyricsUnlockBounds(lyricsWindow.getBounds()));
+  win.setIgnoreMouseEvents(false);
+  // r77 · 圆钮窗创建时就是 focusable:true（见 createLyricsUnlockWindow），这里
+  // 不再调 Electron 的 setFocusable(true)：对 focusable:false 创建的窗口调它，
+  // 0.5 秒左右就会给窗口画出系统标题条（「解锁桌面歌词」），歌词窗也会跟着出横条。
+  // 随后补 skipTaskbar，最后抬到 screen-saver 层并 moveTop，showInactive 不抢焦点。
+  win.setSkipTaskbar(true);
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.moveTop();
+  win.showInactive();
+}
+
+function hideLyricsUnlockOverlay() {
+  if (lyricsUnlockWindow && !lyricsUnlockWindow.isDestroyed() && lyricsUnlockWindow.isVisible()) {
+    lyricsUnlockWindow.hide();
+  }
+}
+
+function destroyLyricsUnlockWindow() {
+  if (lyricsUnlockWindow && !lyricsUnlockWindow.isDestroyed()) lyricsUnlockWindow.destroy();
+  lyricsUnlockWindow = null;
+}
+
+/** 只有「歌词窗可见 + 已锁定 + 没在全屏让位」时才显示解锁圆钮。 */
+function shouldShowLyricsUnlock() {
+  return Boolean(
+    lyricsVisible &&
+    lyricsWindow &&
+    !lyricsWindow.isDestroyed() &&
+    lyricsPrefs.locked &&
+    !lyricsYielded
+  );
+}
+
+function syncLyricsUnlockOverlay() {
+  if (shouldShowLyricsUnlock()) showLyricsUnlockOverlay();
+  else hideLyricsUnlockOverlay();
+}
+
+/** 歌词窗移动/缩放时让圆钮跟着走（只在可见时动，避免把隐藏的窗抬出来）。 */
+function positionLyricsUnlockOverlay() {
+  if (!lyricsUnlockWindow || lyricsUnlockWindow.isDestroyed() || !lyricsUnlockWindow.isVisible()) return;
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  lyricsUnlockWindow.setBounds(lyricsUnlockBounds(lyricsWindow.getBounds()));
+}
+
+/**
+ * 唯一的锁定状态入口：页面锁定按钮 / 右键菜单 / 托盘 / 解锁小窗都走这里。
+ * 页面不自己发解锁，只通过宿主推送的 desklyrics-settings.locked 回读状态。
+ */
+function setLyricsLocked(locked) {
+  const next = Boolean(locked);
+  const changed = next !== lyricsPrefs.locked;
+  lyricsPrefs.locked = next;
+  applyLyricsInputPolicy();
+  if (changed) saveLyricsPrefs();
+  pushLyricsSettings();
+  syncLyricsUnlockOverlay();
+}
+
+/**
+ * r72 · 切换歌词样式：桌面歌词（940×190 可缩放）↔ 歌词岛（520×156 固定胶囊）。
+ * 两种样式各记各的位置（desktop → geometry，island → islandGeometry），来回切不会丢位置。
+ */
+function setLyricsSurfaceStyle(style) {
+  const next = style === "island" ? "island" : "desktop";
+  const current = lyricsStyle();
+  if (next === current) return;
+  cancelLyricsGeometryPersist();
+  const alive = Boolean(lyricsWindow && !lyricsWindow.isDestroyed());
+  if (alive) rememberLyricsBounds(lyricsWindow.getBounds(), current);
+  lyricsPrefs.surfaceStyle = next;
+  if (alive) {
+    const target = resolveLyricsGeometry(savedLyricsGeometry(next), next);
+    rememberLyricsBounds(target, next);
+    resetLyricsRemainders();
+    lyricsWindow.setBounds(target);
+    applyLyricsInputPolicy();
+    void applyLyricsMaterial();
+    positionLyricsUnlockOverlay();
+  }
+  saveLyricsPrefs();
+  for (const radio of trayStyleRadios) {
+    radio.checked = radio.style === next;
+  }
+  pushLyricsSettings();
 }
 
 function createLyricsWindow() {
   if (lyricsWindow && !lyricsWindow.isDestroyed()) return lyricsWindow;
 
-  const bounds = lyricsBoundsFromPrefs();
+  const style = lyricsStyle();
+  const island = style === "island";
+  const geometry = resolveLyricsGeometry(savedLyricsGeometry(style), style);
   lyricsWindow = new BrowserWindow({
-    ...bounds,
-    minWidth: LYRIC_MIN_WIDTH,
-    minHeight: LYRIC_MIN_HEIGHT,
+    ...geometry,
+    minWidth: island ? LYRIC_ISLAND_WIDTH : LYRIC_MIN_WIDTH,
+    minHeight: island ? LYRIC_ISLAND_HEIGHT : LYRIC_MIN_HEIGHT,
     // 空标题：桌面歌词是纯字窗口，任何时候都不该有一行「桌面歌词」字样。
     // 之前这里写的是 "一起听 · 桌面歌词"，只要有任何一层外壳（DWM 边框、
     // 系统的窗口预览、某些屏幕录制/截图工具的合成）去读窗口标题并画出来，
@@ -1243,13 +1900,18 @@ function createLyricsWindow() {
     transparent: true,
     backgroundColor: "#00000000",
     hasShadow: false,
-    resizable: true,
+    // YAQMC：只有解锁状态可缩放 / 可聚焦；锁定时由 applyLyricsInputPolicy 关掉。
+    // r72：歌词岛尺寸固定，解锁也不可缩放。
+    resizable: !lyricsPrefs.locked && !island,
     maximizable: false,
     minimizable: false,
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
     // 不让歌词窗抢焦点，否则打字/游戏时焦点会被夺走。
+    // r77 · 这里永远按可聚焦窗创建：Electron 的 focusable:false / setFocusable(false)
+    // 会触发系统标题横条（见 applyLyricsNoActivate）。锁定态的 WS_EX_NOACTIVATE
+    // 由 ready-to-show → applyLyricsInputPolicy → 探针补上；显示走 showInactive 不抢焦点。
     focusable: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -1261,6 +1923,13 @@ function createLyricsWindow() {
     },
   });
 
+  // r73 · 页面 <title>桌面歌词</title> 加载完会被 Electron 同步成原生窗口标题：
+  // 只要样式位里没 WS_POPUP（被 setResizable 等刷掉时），系统就把这条文字连
+  // 非客户区标题条一起画出来。禁止页面改写原生标题，窗口标题永远是空串。
+  lyricsWindow.on("page-title-updated", (event) => {
+    event.preventDefault();
+  });
+
   // "screen-saver" 层级才能压住正常窗口；默认的 "normal" 会被某些
   // 置顶窗口盖住。这一层也不抢任务栏，符合桌面歌词的预期。
   lyricsWindow.setAlwaysOnTop(true, "screen-saver");
@@ -1268,20 +1937,20 @@ function createLyricsWindow() {
 
   lyricsWindow.once("ready-to-show", () => {
     if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
-    lyricsWindow.showInactive(); // 不激活，不抢焦点
-    // 补 WS_POPUP： Electron 的无边框透明窗实测只带
-    // WS_VISIBLE|WS_CLIPSIBLINGS，没有 WS_POPUP。缺了这个位，Windows 会
-    // 把它当 overlapped 顶层窗，在客户区顶上画一条 ~25px 的非客户区标题
-    // 条（浅灰、带窗口标题），标题设成空串、thickFrame 关掉都去不掉。
-    // 加上位再 SWP_FRAMECHANGED 让系统重算非客户区，那条才消失。
-    // 必须等窗口有 HWND 才有效，所以放在 ready-to-show。
-    void applyLyricsPopupStyle();
+    // 先把锁定策略落到窗口上再显示（YAQMC syncVisibility：锁定态先 lock 再 show）。
     applyLyricsInputPolicy();
+    // 透明窗首帧偶发沿用默认原点：显示前把解析好的几何再钉一次。
+    lyricsWindow.setBounds(geometry);
+    lyricsWindow.showInactive(); // 不激活，不抢焦点
+    // 钉成纯弹出窗（r70 补 WS_POPUP；r76 起连 caption/frame 位一起清，
+    // 见 applyLyricsPopupStyle）。必须等窗口有 HWND 才有效，所以放在 ready-to-show。
+    void applyLyricsPopupStyle();
     pushLyricsSettings();
     // 材质要在窗口真正有了 HWND 之后才能设；设一次就够，
     // 但窗口尺寸变了圆角 region 得重算，所以 resize 里也要调。
     void applyLyricsMaterial();
     startLyricsWatchdog();
+    syncLyricsUnlockOverlay();
   });
 
   // 缩放/拖动结束后圆角 region 的物理像素尺寸变了，必须重设，
@@ -1293,6 +1962,27 @@ function createLyricsWindow() {
       lyricsMaterialTimer = null;
       void applyLyricsMaterial();
     }, 120);
+  });
+
+  // YAQMC attachPersistence：移动/缩放一停就重置 350ms 防抖计时器，停下后写盘；
+  // 解锁圆钮跟着歌词窗走（只在它可见时更新）。
+  // r76 · 移动/缩放闲下来 60ms 再补一次 popup 样式清理：Electron 的 setBounds /
+  // setResizable 等调用走完可能把缓存样式写回，不用等看门狗那 800ms 的窗口期。
+  const onLyricsBoundsChanged = () => {
+    if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+    positionLyricsUnlockOverlay();
+    scheduleLyricsGeometryPersist();
+    if (lyricsPopupReassertTimer) clearTimeout(lyricsPopupReassertTimer);
+    lyricsPopupReassertTimer = setTimeout(() => {
+      lyricsPopupReassertTimer = null;
+      void applyLyricsPopupStyle({ quiet: true });
+    }, 60);
+  };
+  lyricsWindow.on("move", onLyricsBoundsChanged);
+  lyricsWindow.on("resize", onLyricsBoundsChanged);
+  // 关窗前立即写一次（app.quit / 外部关闭走 close；destroy 走 closeLyricsWindow）。
+  lyricsWindow.on("close", () => {
+    persistLyricsGeometryNow();
   });
 
   // 歌词窗渲染进程崩溃时重建：不能让「歌词突然消失且托盘看不出异常」。
@@ -1323,9 +2013,15 @@ function createLyricsWindow() {
   lyricsWindow.on("closed", () => {
     lyricsWindow = null;
     stopLyricsWatchdog();
+    destroyLyricsUnlockWindow();
+    cancelLyricsGeometryPersist();
     if (lyricsMaterialTimer) {
       clearTimeout(lyricsMaterialTimer);
       lyricsMaterialTimer = null;
+    }
+    if (lyricsPopupReassertTimer) {
+      clearTimeout(lyricsPopupReassertTimer);
+      lyricsPopupReassertTimer = null;
     }
     if (lyricsVisible) {
       lyricsVisible = false;
@@ -1339,6 +2035,9 @@ function createLyricsWindow() {
 }
 
 function closeLyricsWindow() {
+  // destroy() 不触发 close 事件：先按当前 bounds 写盘，再收掉解锁圆钮。
+  persistLyricsGeometryNow();
+  destroyLyricsUnlockWindow();
   if (lyricsWindow && !lyricsWindow.isDestroyed()) lyricsWindow.destroy();
   lyricsWindow = null;
 }
@@ -1379,8 +2078,13 @@ function setLyricsVisible(visible) {
 function clampLyricsBounds(bounds) {
   const display = screen.getDisplayMatching(bounds);
   const area = display.workArea;
-  const width = Math.min(Math.max(LYRIC_MIN_WIDTH, bounds.width), area.width);
-  const height = Math.min(Math.max(LYRIC_MIN_HEIGHT, bounds.height), area.height);
+  const island = lyricsStyle() === "island";
+  const width = island
+    ? Math.min(LYRIC_ISLAND_WIDTH, area.width)
+    : Math.min(Math.max(LYRIC_MIN_WIDTH, bounds.width), area.width);
+  const height = island
+    ? Math.min(LYRIC_ISLAND_HEIGHT, area.height)
+    : Math.min(Math.max(LYRIC_MIN_HEIGHT, bounds.height), area.height);
   const maxX = area.x + Math.max(0, area.width - width);
   const maxY = area.y + Math.max(0, area.height - height);
   const x = Math.min(Math.max(area.x, bounds.x), maxX);
@@ -1404,6 +2108,8 @@ function moveLyricsBy(dx, dy) {
 
 function resizeLyricsBy(dx, dy) {
   if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  // 歌词岛尺寸固定 520×156，拖右下角也不改大小。
+  if (lyricsStyle() === "island") return;
   resizeRemainder.x += Number(dx) || 0;
   resizeRemainder.y += Number(dy) || 0;
   const stepX = Math.trunc(resizeRemainder.x);
@@ -1442,12 +2148,10 @@ function handleLyricsHostPost(message) {
     case "drag-end":
     case "resize-end":
       resetLyricsRemainders();
-      if (lyricsWindow && !lyricsWindow.isDestroyed()) rememberLyricsBounds(lyricsWindow.getBounds());
+      persistLyricsGeometryNow();
       break;
     case "lock":
-      lyricsPrefs.locked = Boolean(message.value);
-      applyLyricsInputPolicy();
-      saveLyricsPrefs();
+      setLyricsLocked(Boolean(message.value));
       break;
     case "font-scale":
       if (Number.isFinite(Number(message.value))) {
@@ -1455,6 +2159,55 @@ function handleLyricsHostPost(message) {
         saveLyricsPrefs();
       }
       break;
+    // r74 · 歌词岛字号档位（右键菜单在歌词岛样式下改的是它，0.8–1.9；不影响桌面样式的 fontScale）。
+    case "island-font-scale":
+      if (Number.isFinite(Number(message.value))) {
+        lyricsPrefs.islandFontScale = Math.min(1.9, Math.max(0.8, Number(message.value)));
+        saveLyricsPrefs();
+      }
+      break;
+    case "line-mode":
+      // YAQMC lineMode：'double' 当前行 + 下一行 / 'single' 单行。
+      if (message.value === "single" || message.value === "double") {
+        lyricsPrefs.lineMode = message.value;
+        saveLyricsPrefs();
+        pushLyricsSettings();
+      }
+      break;
+    // r72 · 右键菜单 / 设置里切换 桌面歌词 ↔ 歌词岛。
+    case "surface-style":
+      if (message.value === "island" || message.value === "desktop") {
+        setLyricsSurfaceStyle(message.value);
+      }
+      break;
+    // YAQMC SurfaceControls 的三个播放键：真正的播放控制在主窗 cinema.js
+    // （<audio>、manualPause 都在那边），这里只转发，由主窗去点自己的按钮。
+    case "prev":
+    case "toggle":
+    case "next":
+      sendHostMessage({ type: "player-command", action: message.action });
+      break;
+    // YAQMC SurfaceControls 的设置键：唤起主窗并打开「桌面歌词」所在的设置页。
+    case "settings":
+      openMainSettings("window");
+      break;
+    // YAQMC SurfaceControls 的关闭键 = 一起听原来的「隐藏桌面歌词」。
+    case "close":
+    case "hide":
+      setLyricsVisible(false);
+      break;
+    case "reset-position": {
+      cancelLyricsGeometryPersist();
+      const style = lyricsStyle();
+      if (style === "island") lyricsPrefs.islandGeometry = null;
+      else lyricsPrefs.geometry = null;
+      saveLyricsPrefs();
+      if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+        lyricsWindow.setBounds(resolveLyricsGeometry(null, style));
+        positionLyricsUnlockOverlay();
+      }
+      break;
+    }
     case "background":
       lyricsPrefs.hasBackground = Boolean(message.value);
       saveLyricsPrefs();
@@ -1479,14 +2232,8 @@ function handleLyricsHostPost(message) {
       pushLyricsSettings();
       void refreshLyricsTopmost();
       break;
-    case "hide":
-      setLyricsVisible(false);
-      break;
     case "unlock":
-      lyricsPrefs.locked = false;
-      applyLyricsInputPolicy();
-      saveLyricsPrefs();
-      pushLyricsSettings();
+      setLyricsLocked(false);
       break;
     case "open-main":
       showMainWindow();
@@ -1494,10 +2241,26 @@ function handleLyricsHostPost(message) {
     case "ready":
       pushLyricsSettings();
       applyLyricsInputPolicy();
+      syncLyricsUnlockOverlay();
       break;
     default:
       break;
   }
+}
+
+/**
+ * 从桌面歌词的设置键唤起主窗并打开设置面板的某一页。
+ * 主窗还在加载（刚被重新创建）时消息会丢：先记下来，did-finish-load 补发。
+ */
+function openMainSettings(pane) {
+  const target = pane || "window";
+  const loaded = mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading();
+  showMainWindow();
+  if (loaded) {
+    sendHostMessage({ type: "open-settings", pane: target });
+    return;
+  }
+  pendingOpenSettingsPane = target;
 }
 
 function createWindow() {
@@ -1529,6 +2292,9 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true, // preload 只用 contextBridge/ipcRenderer/webFrame，均在 sandbox 允许子集内
       webSecurity: true,
+      // 主窗口最小化 / 被别的窗口挡住时，Chromium 默认会把定时器和 rAF 降到 1Hz：
+      // 播放进度、看门狗、逐字歌词都会卡一下再补跳。主窗口是播放主机，必须一直跑。
+      backgroundThrottling: false,
     },
   });
 
@@ -1621,15 +2387,10 @@ function createWindow() {
     // window-all-closed 就不会触发，服务与进程都活着。收尾改由两条路负责 ——
     // 托盘「退出 一起听」，或者关掉歌词窗之后 window-all-closed 自然触发。
     // 见 shouldKeepRunning()。
+    // 锁定状态保持用户的选择（YAQMC 语义）：锁定时右上角的解锁圆钮和托盘
+    // 都能解锁，不再需要强行把歌词窗恢复成可点状态。
     if (lyricsVisible && lyricsWindow && !lyricsWindow.isDestroyed()) {
-      // 主窗没了，歌词窗是唯一的交互入口了，别让它处在穿透状态，
-      // 否则用户既点不到歌词窗、也点不到主窗，只能靠托盘。
-      if (lyricsPrefs.locked) {
-        lyricsPrefs.locked = false;
-        applyLyricsInputPolicy();
-        saveLyricsPrefs();
-        pushLyricsSettings();
-      }
+      syncLyricsUnlockOverlay();
     }
   });
   // 渲染进程崩溃 / OOM 自愈：窗口灰白、音频和 SSE 全断，用户只能强杀，
@@ -1657,6 +2418,10 @@ function createWindow() {
     sendHostMessage({ type: "hello", desktop: true, classic: false });
     broadcastWindowState();
     sendHostMessage({ type: "lyrics-state", visible: lyricsVisible });
+    if (pendingOpenSettingsPane) {
+      sendHostMessage({ type: "open-settings", pane: pendingOpenSettingsPane });
+      pendingOpenSettingsPane = "";
+    }
   });
 
   mainWindow.loadURL(cinemaUrl());
@@ -1721,10 +2486,7 @@ function createTray() {
       type: "checkbox",
       checked: Boolean(lyricsPrefs.locked),
       click: () => {
-        lyricsPrefs.locked = !lyricsPrefs.locked;
-        applyLyricsInputPolicy();
-        saveLyricsPrefs();
-        pushLyricsSettings();
+        setLyricsLocked(!lyricsPrefs.locked);
       },
     };
     // 材质与全屏让位也放进托盘：主窗口关掉后歌词窗还在，托盘是唯一入口。
@@ -1747,6 +2509,24 @@ function createTray() {
       label: "歌词材质",
       submenu: trayMaterialRadios,
     };
+    // r72 · 歌词样式：桌面歌词（横向长条，可缩放）/ 歌词岛（顶部 520×156 固定胶囊）。
+    trayStyleRadios = [
+      {
+        label: "桌面歌词（长条）",
+        type: "radio",
+        style: "desktop",
+        checked: lyricsStyle() === "desktop",
+        click: () => setLyricsSurfaceStyle("desktop"),
+      },
+      {
+        label: "歌词岛（胶囊）",
+        type: "radio",
+        style: "island",
+        checked: lyricsStyle() === "island",
+        click: () => setLyricsSurfaceStyle("island"),
+      },
+    ];
+    const trayStyleItem = { label: "歌词样式", submenu: trayStyleRadios };
     trayYieldItem = {
       label: "全屏时让位",
       type: "checkbox",
@@ -1765,6 +2545,7 @@ function createTray() {
         { label: "放行局域网防火墙（需管理员）", click: allowLanFirewall },
         { type: "separator" },
         trayLyricsItem,
+        trayStyleItem,
         trayLockItem,
         trayMaterialItem,
         trayYieldItem,
@@ -1870,6 +2651,14 @@ function isOwnSender(event) {
 }
 
 function registerIpc() {
+  // 解锁小窗（42×42 圆钮）的唯一能力：解锁桌面歌词。只认解锁小窗自己发来的调用；
+  // 不把它并进 isOwnSender（那个集合能拿到 hostToken / 字体 / 偏好等主窗口能力）。
+  ipcMain.handle("lyrics:unlock", (event) => {
+    if (!lyricsUnlockWindow || lyricsUnlockWindow.isDestroyed()) return false;
+    if (BrowserWindow.fromWebContents(event.sender) !== lyricsUnlockWindow) return false;
+    setLyricsLocked(false);
+    return true;
+  });
   ipcMain.on("window:minimize", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win) win.minimize();
@@ -2290,6 +3079,7 @@ app.whenReady().then(async () => {
         throw new Error(`缺少 LAN 服务脚本：${serverScript}`);
       }
       await startBackend();
+      startShutdownWatch();
       traceStartup("backend", `port=${serverPort} token=${hostToken ? "ok" : "MISSING"}`);
       registerIpc();
       // 必须早于 createTray：托盘里的「锁定歌词」「歌词材质」「全屏时让位」
@@ -2297,11 +3087,13 @@ app.whenReady().then(async () => {
       // 这里只恢复位置/字号/锁定/材质偏好，不主动开窗 —— 用户上次开着是
       // 用户的选择，不是这一次的启动条件。
       loadLyricsPrefs();
+      // 先把主窗口建出来开始加载页面，再起原生探针 / 补快捷方式 / 建托盘：
+      // 探针 spawn 和快捷方式写盘都与首屏加载并行，不再挡在窗口创建前面。
+      createWindow();
+      traceStartup("window", cinemaUrl().replace(/host=[^&]+/, "host=***"));
       // 原生探针要常驻：全屏让位每 800ms 问一次前台窗口，材质在窗口
       // 缩放后要重设圆角。探针是个独立 exe，起不来也只是少两个功能。
       startProbe();
-      createWindow();
-      traceStartup("window", cinemaUrl().replace(/host=[^&]+/, "host=***"));
       // 兜底：NSIS 的 CreateShortCut 在部分环境会静默失败，这里用原生 Shell API 补
       ensureShortcuts();
       createTray();
@@ -2336,9 +3128,12 @@ app.whenReady().then(async () => {
     displayChangeTimer = setTimeout(() => {
       displayChangeTimer = null;
       if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
-      const bounds = lyricsBoundsFromPrefs();
+      const style = lyricsStyle();
+      const bounds = resolveLyricsGeometry(savedLyricsGeometry(style), style);
       lyricsWindow.setBounds(bounds);
-      rememberLyricsBounds(bounds);
+      rememberLyricsBounds(bounds, style);
+      saveLyricsPrefs();
+      positionLyricsUnlockOverlay();
       pushLog("display", "显示器拓扑变化，歌词窗已重新定位\n");
     }, 300);
   };

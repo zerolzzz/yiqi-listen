@@ -154,6 +154,33 @@ async function main() {
   })).json();
   check("删除后回到无歌词", !(afterDel.lyric || "").trim(), "lyric 为空");
 
+  // ── r79 · 搜索结果里挑的歌词：kind:"search" + origin 来源说明；/api/lyrics 回传 custom* 字段 ──
+  const pickRes = await fetch(`${BASE}/api/lyrics/custom`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ item: smokeItem, lyric: lrcText, tlyric: "[00:01.00]trans one\n", kind: "search", origin: "网易云音乐 · 冒烟上传歌 - 不存在歌手" }),
+  });
+  const pickBody = await pickRes.json();
+  check("搜索选用的歌词带来源保存",
+    pickRes.status === 200 && pickBody.customKind === "search" && pickBody.customOrigin === "网易云音乐 · 冒烟上传歌 - 不存在歌手",
+    JSON.stringify(pickBody));
+  const picked = await (await fetch(`${BASE}/api/lyrics`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ item: smokeItem }),
+  })).json();
+  check("歌词接口回传 custom 来源字段",
+    picked.custom === true && picked.customKind === "search"
+      && picked.customOrigin === "网易云音乐 · 冒烟上传歌 - 不存在歌手" && /trans one/.test(picked.tlyric || ""),
+    JSON.stringify({ custom: picked.custom, kind: picked.customKind, origin: picked.customOrigin }));
+  await fetch(`${BASE}/api/lyrics/custom`, { method: "DELETE", headers, body: JSON.stringify({ item: smokeItem }) });
+  const searchBad = await fetch(`${BASE}/api/lyrics/search`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  check("歌词搜索缺歌名返回 400", searchBad.status === 400, String(searchBad.status));
+
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-v31-edge-"));
   const edge = spawn(EDGE, [
     `--remote-debugging-port=${CDP}`,
@@ -251,8 +278,8 @@ async function main() {
     check("纯音乐判定生效", /纯音乐/.test(inst.hint) && inst.hasFind, JSON.stringify(inst));
     check("纯音乐竖轨铭文", /纯音乐/.test(inst.motto) && inst.railShown, JSON.stringify({ motto: inst.motto, railShown: inst.railShown }));
 
-    // ── 5. 找一下歌词：点击后必须向 /api/lyrics 发出带 forceSearch 的请求 ──
-    //   （不直接断言按钮「正在搜词」态——搜词太快会瞬间恢复，有竞态）
+    // ── 5. 找一下歌词（r79）：点击后打开搜索结果面板，并向 /api/lyrics/search 发请求 ──
+    //   （不再自动用搜到的第一份词；结果面板里由用户挑，不直接等结果返回，避免依赖外网速度）
     const find = await evaluate(send, `
       window.YiqiCinema.debugNoSong("冒烟无词歌", "不存在歌手", "", "");
       const calls = [];
@@ -264,16 +291,23 @@ async function main() {
       const button = document.querySelector("#btnFindLyrics");
       if (!button) return { hasButton: false };
       button.click();
-      await new Promise((r) => setTimeout(r, 2500));
-      const lyricCalls = calls.filter((c) => c.url.includes("/api/lyrics"));
-      let force = false;
-      for (const c of lyricCalls) {
-        try { if (JSON.parse(c.body).forceSearch === true) force = true; } catch {}
+      await new Promise((r) => setTimeout(r, 600));
+      const layer = document.querySelector("#lyricSearchLayer");
+      const searchCalls = calls.filter((c) => c.url.includes("/api/lyrics/search"));
+      let title = "";
+      for (const c of searchCalls) {
+        try { const b = JSON.parse(c.body); title = (b.item && b.item.title) || ""; } catch {}
       }
-      return { hasButton: true, calls: lyricCalls.length, force };
+      return {
+        hasButton: true,
+        calls: searchCalls.length,
+        title,
+        layerShown: Boolean(layer && !layer.classList.contains("hidden")),
+      };
     `);
-    check("点击发出搜词请求", find.hasButton && find.calls >= 1 && find.force, JSON.stringify(find));
-    await sleep(500);
+    check("点击发出歌词搜索请求并打开结果面板",
+      find.hasButton && find.calls >= 1 && find.title === "冒烟无词歌" && find.layerShown, JSON.stringify(find));
+    await sleep(300);
 
     // ── 6. 歌词加载占位微光 ──
     const pending = await evaluate(send, `

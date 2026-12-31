@@ -25,21 +25,24 @@ import { identityFromPlaylistHtml, kgSongsFromHtml, kgSongsFromJson, importKgPla
 import { createSourceRuntime, resolveMusicUrl, extractHttpUrl, sourceQualitys } from "./lx-source-node.mjs";
 import { raceFirstResolved } from "./source-race.mjs";
 import { looksLikePreviewUrl } from "./source-preview.mjs";
+import { audioHeaderFormat, isPlayableAudioFormat, resolveQualityChain } from "./audio-probe.mjs";
 import { audioCacheKey, formatBytes, createAudioCache } from "./audio-cache.mjs";
 import { createLibrary } from "./library.mjs";
 import { requestBlessing, extractLyricsSample, resolveStyle, BLESSING_STYLES } from "./ai-blessing.mjs";
 import { createUpdateChecker } from "./update-check.mjs";
+import { decodeLyricField, qrcTextToYrc, krcDecrypt, krcTextToYrc } from "./word-lyrics.mjs";
+import { LYRIC_SOURCE_LABELS, lyricHasContent, lyricMatchKey, scoreLyricCandidate, lyricPreviewText, parseDurationSeconds } from "./lyric-search.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
 // 设置窗「关于」页展示用。改前端资源版本号时顺手改这里，方便对工单。
-const LAN_VERSION = "2026.11.30-r47";
+const LAN_VERSION = "2026.12.30-r79";
 /**
- * 对外版本号 —— 跟 GitHub Release 的 tag 对齐（tag `v0.1` → 这里写 "0.1"）。
+ * 对外版本号 —— 跟 GitHub Release 的 tag 对齐（tag `v0.2` → 这里写 "0.2"）。
  * 发新版时三处一起改：这个常量、安装包版本号、Release tag。
  * 更新检查靠它判断「用户手上是不是旧版」，写错会导致永远提示有新版（或永远不提示）。
  */
-const APP_VERSION = "0.1";
+const APP_VERSION = "0.2";
 /** 更新检查的数据源。换成自己的 fork / 镜像时用环境变量覆盖即可。 */
 const UPDATE_REPO = process.env.YIQI_UPDATE_REPO || "zerolzzz/yiqi-listen";
 const SERVER_STARTED_AT = Date.now();
@@ -64,7 +67,8 @@ db.exec(`
     nickname TEXT NOT NULL UNIQUE,
     banned INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    last_seen INTEGER NOT NULL
+    last_seen INTEGER NOT NULL,
+    public_id TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -88,7 +92,8 @@ db.exec(`
     requester_name TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
     priority INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
   );
   -- AI 寄语缓存：同一首歌 + 同一种风格只调一次 DeepSeek。
   -- style 存落实后的具体风格（random 在使用时已经定下来），避免每次都换 key。
@@ -208,6 +213,42 @@ try {
 } catch {
   // The column already exists.
 }
+try {
+  // 点歌附言（选填，≤40 字）：跟着这首在队列里走，进正在播放时也一起带出来。
+  db.exec("ALTER TABLE queue ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+} catch {
+  // The column already exists.
+}
+// r79 · 自定义歌词扩展：译文 / 逐字轨 / 来源（upload 手动上传、search 搜索结果里挑的）
+// / 来源说明（「QQ音乐 · 歌名 - 歌手」）。搜索结果挑的歌词和上传的一样存 custom_lyrics，
+// 优先级最高、随时能「删除歌词」；老库没有这几列，逐列 ALTER 补上。
+for (const column of [
+  "tlyric TEXT NOT NULL DEFAULT ''",
+  "yrc TEXT NOT NULL DEFAULT ''",
+  "ytlrc TEXT NOT NULL DEFAULT ''",
+  "kind TEXT NOT NULL DEFAULT 'upload'",
+  "origin TEXT NOT NULL DEFAULT ''",
+]) {
+  try {
+    db.exec(`ALTER TABLE custom_lyrics ADD COLUMN ${column}`);
+  } catch {
+    // The column already exists.
+  }
+}
+try {
+  // 公开成员 ID（2026-12-24）：队列 requesterId、成员与聊天的 clientId 以前直接下发
+  // 设备标识 client_id，而 /api/join 凭 client_id 就能拿会话——等于把身份凭证公开了。
+  // 现在非管理员看到的都是这一列的不透明随机值，认证仍只认 client_id。
+  db.exec("ALTER TABLE users ADD COLUMN public_id TEXT NOT NULL DEFAULT ''");
+} catch {
+  // The column already exists.
+}
+{
+  const missingPublicIds = db.prepare("SELECT client_id FROM users WHERE public_id = '' OR public_id IS NULL").all();
+  const setPublicId = db.prepare("UPDATE users SET public_id = ? WHERE client_id = ?");
+  for (const row of missingPublicIds) setPublicId.run(`m_${crypto.randomBytes(16).toString("hex")}`, row.client_id);
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)");
+}
 
 /**
  * 设置项进程内缓存。
@@ -218,10 +259,12 @@ const settingCache = new Map();
 
 /* ---------------- 音频缓存（下一首预取） ----------------
    主机换歌时不再现拉外网：把「下一首」提前下到 data/audio-cache，
-   播放时 /api/music-url 直接返回 /api/audio/<key>。容量循环使用，默认 512MB。 */
+   播放时 /api/music-url 直接返回 /api/audio/<key>。容量循环使用，默认 10GB（10240MB）。 */
+const AUDIO_CACHE_DEFAULT_MB = 10240;
+const AUDIO_CACHE_MAX_MB = 20480;
 const audioCache = createAudioCache({ dir: path.join(dataDir, "audio-cache") });
 function audioCacheMb() {
-  return boundedInteger(setting("audio_cache_mb", "512"), 512, 0, 8192);
+  return boundedInteger(setting("audio_cache_mb", String(AUDIO_CACHE_DEFAULT_MB)), AUDIO_CACHE_DEFAULT_MB, 0, AUDIO_CACHE_MAX_MB);
 }
 function applyAudioCacheCap() {
   const mb = audioCacheMb();
@@ -332,6 +375,52 @@ function keywordList(value) {
   return String(value || "").split(/[\n,，]+/).map((item) => item.trim()).filter(Boolean).slice(0, 100);
 }
 
+/* ---------------- 自动播放来源 ----------------
+   hot（默认）：热门榜单池；liked：房间红心歌曲；list:<id>：房间自建歌单。
+   曲库落库在 sqlite，主机和手机看到的是同一份，换设备不丢。 */
+const AUTO_PLAY_SOURCE_DEFAULT = "hot";
+function normalizeAutoPlaySource(value) {
+  const raw = String(value ?? "").trim();
+  if (raw === "liked") return "liked";
+  if (/^list:[A-Za-z0-9_-]{4,64}$/.test(raw)) return raw;
+  return AUTO_PLAY_SOURCE_DEFAULT;
+}
+function autoPlaySource() {
+  const value = normalizeAutoPlaySource(setting("auto_play_source", AUTO_PLAY_SOURCE_DEFAULT));
+  if (value.startsWith("list:")) {
+    // 歌单被删掉后自动回退到热门，不报错、不停播
+    const exists = db.prepare("SELECT id FROM user_lists WHERE id = ?").get(value.slice(5));
+    if (!exists) return AUTO_PLAY_SOURCE_DEFAULT;
+  }
+  return value;
+}
+function autoPlaySourceLabel(source) {
+  if (source === "liked") return "红心歌曲";
+  if (String(source || "").startsWith("list:")) {
+    const row = db.prepare("SELECT name FROM user_lists WHERE id = ?").get(String(source).slice(5));
+    const name = row?.name ? String(row.name).slice(0, 12) : "";
+    return name ? `自建歌单·${name}` : "自建歌单";
+  }
+  return "热门随机";
+}
+function autoPlayLibraryPool(source) {
+  const snapshot = library.snapshot();
+  const items = source === "liked"
+    ? snapshot.liked.map((entry) => entry.item)
+    : (snapshot.lists.find((entry) => entry.id === source.slice(5))?.songs || []).map((entry) => entry.item);
+  // 曲库快照来自本机 sqlite，这里仍按曲目身份去重并丢掉明显无用的条目
+  const seen = new Set();
+  const pool = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || !item.title) continue;
+    const identity = songIdentity(item);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    pool.push(item);
+  }
+  return pool;
+}
+
 function autoPlayConfig() {
   const recentHistorySize = boundedInteger(setting("recent_history_size", "30"), 30, 1, 200);
   const historyMaxSize = Math.max(recentHistorySize,
@@ -339,6 +428,7 @@ function autoPlayConfig() {
   return {
     // 默认关闭：空闲时不自动播热门，安静等人点歌；要开在管理菜单里打开
     autoPlayEnabled: setting("auto_play_enabled", "0") === "1",
+    autoPlaySource: autoPlaySource(),
     recentHistorySize,
     repeatCooldownMinutes: boundedInteger(setting("repeat_cooldown_minutes", "120"), 120, 0, 10_080),
     autoPlayExcludeKeywords: keywordList(setting("auto_play_exclude_keywords", JSON.stringify(DEFAULT_AUTO_PLAY_EXCLUDE_KEYWORDS))),
@@ -438,14 +528,23 @@ function downloadDir() {
 }
 
 
-/** 歌词显示设置：行数 1-8，默认 5 行（多行歌词） */
+// r72 · 沉浸模式（影院「沉浸」/ TV 大屏）歌词可选字体，与控制室下拉、tv.js 的 IMMERSIVE_FONTS 对齐
+const LYRICS_IMMERSIVE_FONTS = ["system", "yahei", "dengxian", "simhei", "simsun", "kaiti"];
+
+/** 歌词显示设置：行数 1-8，默认 5 行（多行歌词）；r72 起含沉浸歌词外观（字体/字号），
+ *  r73 起模糊效果开关（immersiveNextBlur，默认开）取代 r72 误加的不透明度；
+ *  r74 起关 = 不模糊、歌词清晰显示（不再是隐藏后续行）；r75 起关 = 只有当前句正常亮白，唱过 / 未唱的清晰但暗一档 */
 function lyricsConfig() {
+  const immersiveFont = setting("lyrics_immersive_font", "system");
   return {
     lineCount: boundedInteger(setting("lyrics_line_count", "5"), 5, 1, 8),
     translationEnabled: setting("lyrics_translation_enabled", "1") === "1",
     effectsEnabled: setting("lyrics_effects_enabled", "1") === "1",
     bgUrl: setting("lyrics_bg_url", ""),
     bgOpacity: boundedInteger(setting("lyrics_bg_opacity", "90"), 90, 0, 100),
+    immersiveNextBlur: setting("lyrics_immersive_next_blur", "1") !== "0",
+    immersiveFont: LYRICS_IMMERSIVE_FONTS.includes(immersiveFont) ? immersiveFont : "system",
+    immersiveScale: boundedInteger(setting("lyrics_immersive_scale", "100"), 100, 60, 160),
   };
 }
 
@@ -488,12 +587,18 @@ setting("source_script", "");
 setting("source_list", "");
 setting("source_active", "");
 setting("auto_play_enabled", "0");
+setting("auto_play_source", AUTO_PLAY_SOURCE_DEFAULT);
 // 歌词显示：默认多行（5 行），管理员可在控制室调整 1-8 行
 setting("lyrics_line_count", "5");
 setting("lyrics_translation_enabled", "1");
 setting("lyrics_effects_enabled", "1");
 setting("lyrics_bg_url", "");
 setting("lyrics_bg_opacity", "90");
+// r72 · 沉浸歌词外观：字体（默认跟随界面）、字号 60-160%（默认 100）；
+// r73/r74/r75 · 歌词模糊效果开关（"1" 开 = 非当前句模糊显示，默认 / "0" 关 = 不模糊，只有当前句亮白、其余暗一档）
+setting("lyrics_immersive_font", "system");
+setting("lyrics_immersive_scale", "100");
+setting("lyrics_immersive_next_blur", "1");
 setting("netease_cookie", "");
 setting("recent_history_size", "30");
 setting("repeat_cooldown_minutes", "120");
@@ -508,6 +613,13 @@ setting("prefer_chinese_in_auto_play", "1");
 setting("foreign_language_weight", "0.15");
 setting("platform_source_weights", JSON.stringify({ tx: 1, wy: 1, kw: 1, kg: 1 }));
 setting("history_max_size", "200");
+// 音频缓存上限：旧版默认只有 512MB，新版默认 10GB（10240MB）。
+// 老库里还存着当年的默认值 "512"，升级后一次性迁到 10240；之后管理员主动改回 512 不再覆盖。
+if (setting("audio_cache_mb_migrated_10g", "") !== "1") {
+  if (setting("audio_cache_mb", String(AUDIO_CACHE_DEFAULT_MB)) === "512") setSetting("audio_cache_mb", String(AUDIO_CACHE_DEFAULT_MB));
+  setSetting("audio_cache_mb_migrated_10g", "1");
+}
+applyAudioCacheCap();
 // AI 寄语：默认关闭；key 由管理员在设置窗填，只存服务端，绝不进 publicState()
 setting("ai_blessing_enabled", "0");
 setting("ai_blessing_style", "random");
@@ -551,6 +663,8 @@ let playback = {
   duration: 0,
   updatedAt: Date.now(),
 };
+// 上次因播放状态变化而全量广播的时间：1Hz 心跳里位置/时间戳的小幅漂移不必每次广播
+let lastPlaybackBroadcastAt = 0;
 /* ---------------- AI 寄语（封面区竖排短句，只给点播歌） ----------------
    点歌后歌立刻就放，寄语异步生成；好了才通过 SSE 推给各端显示 10 秒。
    任何一步失败都静默降级 —— 它是装饰，不是播放的前置条件。 */
@@ -738,6 +852,28 @@ function newToken() {
   return crypto.randomBytes(32).toString("hex");
 }
 
+function newPublicId() {
+  return `m_${crypto.randomBytes(16).toString("hex")}`;
+}
+
+/**
+ * 把内部 client_id 换成可以公开的成员 ID。管理端（播放主机/管理员）用的是原值，
+ * 其它所有人（已入房成员、匿名、TV）都拿不到原始 client_id。
+ * 用户行已被删掉的历史记录（换过管理员/主机）用单向散列兜底，保证稳定且不可逆。
+ */
+function publicIdResolver() {
+  const map = new Map();
+  for (const row of db.prepare("SELECT client_id, public_id FROM users").all()) map.set(row.client_id, row.public_id);
+  return (clientId) => {
+    const raw = String(clientId || "");
+    if (!raw) return "";
+    if (raw.startsWith("__") && raw.endsWith("__")) return raw;
+    const known = map.get(raw);
+    if (known) return known;
+    return `m_${sha256(`yiqi-public-member:${raw}`).slice(0, 32)}`;
+  };
+}
+
 function clientIp(request) {
   const forwarded = String(request.headers["x-forwarded-for"] || "").split(",")[0].trim();
   return (forwarded || request.socket.remoteAddress || "").replace(/^::ffff:/, "");
@@ -840,8 +976,18 @@ function pendingQueueCount(clientId) {
  * 免得同一套「黑名单 / 每人上限」规则写三遍然后漏掉一处。
  * 返回 { ok:true } 或 { ok:false, status, error, code, pending, limit }。
  */
-function pushQueueItem({ session, item, playNext = false, privileged = false }) {
+const QUEUE_NOTE_MAX_CHARS = 40;
+
+/** 点歌附言：折叠空白、去掉控制字符，按「字」（码点）限制 40 个。 */
+function sanitizeQueueNote(value) {
+  if (typeof value !== "string") return "";
+  const compact = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return Array.from(compact).slice(0, QUEUE_NOTE_MAX_CHARS).join("");
+}
+
+function pushQueueItem({ session, item, playNext = false, privileged = false, note = "" }) {
   const key = songKey(item);
+  const queueNote = sanitizeQueueNote(note);
   if (db.prepare("SELECT song_key FROM song_blacklist WHERE song_key = ?").get(key)) {
     return { ok: false, status: 403, error: "该内容已被管理员拉黑" };
   }
@@ -870,8 +1016,8 @@ function pushQueueItem({ session, item, playNext = false, privileged = false }) 
   }
   // position=next：搜索结果里的「下一首播放」，priority 2 > 普通点歌的 1，
   // 但又排在置顶歌之后。sort_index 只决定同一 priority 内的先后。
-  db.prepare("INSERT INTO queue (song_key, item_json, requester_id, requester_name, pinned, priority, sort_index, created_at) VALUES (?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(sort_index), 0) + 1 FROM queue), ?)")
-    .run(key, JSON.stringify(item), session.clientId, session.nickname || "用户", playNext ? 2 : 1, Date.now());
+  db.prepare("INSERT INTO queue (song_key, item_json, requester_id, requester_name, pinned, priority, sort_index, created_at, note) VALUES (?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(sort_index), 0) + 1 FROM queue), ?, ?)")
+    .run(key, JSON.stringify(item), session.clientId, session.nickname || "用户", playNext ? 2 : 1, Date.now(), queueNote);
   return { ok: true };
 }
 
@@ -901,11 +1047,33 @@ function songKey(song) {
   return songIdentity(song);
 }
 
+/**
+ * 队列条目允许落库的字段白名单：以前是 { ...item } 原样保留，任何访客都能往队列里塞
+ * 任意键名/大段垃圾，既撑大 item_json 又会把奇怪的字段透传给所有人的页面。
+ * 这里只挑客户端和播放器真正会读的字段；取值校验（audioUrl 协议等）在下面继续做。
+ */
+const QUEUE_ITEM_FIELDS = [
+  "type", "id", "bvid", "cid", "aid", "title", "name", "songName", "songname",
+  "artist", "singer", "singers", "author", "artistname", "album", "albumName", "albumname", "albummid",
+  "duration", "durationText", "timelength", "interval", "dt",
+  "sourceKey", "source", "sourceName", "platform", "platformName",
+  "cover", "coverUrl", "picUrl", "img", "imgUrl", "albumImg", "albumpic", "albumpic_short", "web_albumpic_short", "coverImgUrl",
+  "audioUrl", "playUrl", "pageUrl",
+  "songmid", "songId", "songid", "song_id", "hash", "FileHash", "copyrightId", "contentId",
+  "audio_id", "Audioid", "mid", "rid", "musicrid", "MUSICRID", "accesskey",
+  "fallbackTitle", "fallbackArtist",
+  "chartSources", "chartRanks", "chartPlatforms", "chartRank", "chartSource",
+  "rawInfo", "musicInfo", "localId", "fileName", "filename",
+];
+
 function sanitizeQueueItem(item) {
-  if (!item || typeof item !== "object") return null;
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const title = String(item.title || "").trim();
   if (!title) return null;
-  const cleaned = { ...item };
+  const cleaned = {};
+  for (const field of QUEUE_ITEM_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(item, field) && item[field] !== undefined) cleaned[field] = item[field];
+  }
   if (cleaned.audioUrl != null && cleaned.audioUrl !== "") {
     const raw = String(cleaned.audioUrl).trim();
     if (!raw.startsWith("/api/")) {
@@ -934,7 +1102,9 @@ function recordPlaybackHistory(item) {
   if (!item || !playback.playbackId || lastRecordedPlaybackId === playback.playbackId) return;
   const config = autoPlayConfig();
   const identity = songKey(item);
-  const sourceType = item.requesterId === "__popular__" ? "auto" : "user";
+  // 红心歌曲/自建歌单来源也是 requesterId=__popular__ 自动播放，但不属于热榜轮次
+  const autoSource = item.requesterId === "__popular__" ? String(item.autoPlaySource || "hot") : "";
+  const sourceType = autoSource ? "auto" : "user";
   db.prepare("INSERT INTO playback_history (song_key, item_json, source_type, played_at) VALUES (?, ?, ?, ?)")
     .run(identity, JSON.stringify(item), sourceType, Date.now());
   db.prepare(`
@@ -942,11 +1112,11 @@ function recordPlaybackHistory(item) {
     WHERE id NOT IN (SELECT id FROM playback_history ORDER BY played_at DESC, id DESC LIMIT ?)
   `).run(config.historyMaxSize);
   lastRecordedPlaybackId = playback.playbackId;
-  if (sourceType === "auto") {
+  if (sourceType === "auto" && autoSource === "hot") {
     db.prepare("INSERT INTO chart_round_played (song_key, played_at) VALUES (?, ?) ON CONFLICT(song_key) DO UPDATE SET played_at=excluded.played_at")
       .run(songMetadataIdentity(item), Date.now());
   }
-  autoPlayLog("playback-recorded", { identity, sourceType, title: item.title || "", artist: item.artist || "" });
+  autoPlayLog("playback-recorded", { identity, sourceType, autoSource, title: item.title || "", artist: item.artist || "" });
 }
 
 function parseQueueRow(row) {
@@ -956,6 +1126,7 @@ function parseQueueRow(row) {
     songKey: row.song_key,
     requesterId: row.requester_id,
     requesterName: row.requester_name,
+    note: row.note || "",
     pinned: Boolean(row.pinned),
     priority: Number(row.priority) || 0,
     createdAt: row.created_at,
@@ -1041,6 +1212,12 @@ const DEFAULT_WELCOME_SUBTITLE = "手机扫右侧二维码，或直接输入下�
  */
 function publicState(options = {}) {
   const privileged = Boolean(options && options.privileged);
+  // manager（播放主机/管理员）才拿得到原始 client_id；其余人看到的是公开成员 ID。
+  const manager = privileged && Boolean(options && options.manager);
+  const resolveId = manager ? (clientId) => String(clientId || "") : publicIdResolver();
+  const playbackView = playback.current
+    ? { ...playback, current: { ...playback.current, requesterId: resolveId(playback.current.requesterId) } }
+    : playback;
   return {
     roomName: setting("room_name", "一起听 · 局域网点歌房"),
     welcomeTitle: setting("welcome_title", DEFAULT_WELCOME_TITLE),
@@ -1063,13 +1240,16 @@ function publicState(options = {}) {
     allowRemoteVolume: setting("allow_remote_volume", "1") === "1",
     scheduledShutdownAt: scheduledShutdownAt(),
     autoPlayEnabled: autoPlayRuntimeEnabled(),
-    queue: queueItems(),
-    playback,
+    queue: queueItems().map((row) => ({ ...row, requesterId: resolveId(row.requesterId) })),
+    playback: playbackView,
     online: onlineCount(),
     // 成员列表：昵称照常给（在线头像要用），IP 仅主机/管理员可见
-    members: members().map((member) => (privileged ? member : { ...member, ip: "" })),
+    members: members().map((member) => {
+      const mapped = { ...member, clientId: resolveId(member.clientId) };
+      return privileged ? mapped : { ...mapped, ip: "" };
+    }),
     // 聊天记录：已进房间的人通过 /api/chat/messages 单独拉；匿名的 SSE 帧不再携带
-    messages: privileged ? messages() : [],
+    messages: privileged ? messages().map((message) => ({ ...message, clientId: resolveId(message.clientId) })) : [],
     sourceRevision: Number(setting("source_revision", "0")) || 0,
     sourceName: setting("source_name", ""),
     allowUserAdmin: allowUserAdminEnabled(),
@@ -1078,6 +1258,11 @@ function publicState(options = {}) {
     lyricsEffectsEnabled: lyricsConfig().effectsEnabled,
     lyricsBgUrl: lyricsConfig().bgUrl,
     lyricsBgOpacity: lyricsConfig().bgOpacity,
+    lyricsImmersiveNextBlur: lyricsConfig().immersiveNextBlur,
+    lyricsImmersiveFont: lyricsConfig().immersiveFont,
+    lyricsImmersiveScale: lyricsConfig().immersiveScale,
+    // r79 · 控制台上传的自定义默认专辑封面（歌曲没有封面时显示它；空串 = 用内置默认封面）
+    defaultCoverUrl: defaultCoverInfo()?.url || "",
     childrenMode: autoPlayConfig().childrenMode,
     // 音质：playbackQuality 是设置里的档位，playbackQualityChain 是卡顿时往下退的顺序
     playbackQuality: playbackQuality(),
@@ -1104,22 +1289,37 @@ function publicState(options = {}) {
 }
 
 function broadcast() {
-  // 按身份分两套 payload：主机/管理员拿完整状态（含 IP、下载目录、聊天），
-  // 其余（手机访客、匿名订阅）拿脱敏版。每套只序列化一次，再复用给同组客户端。
+  // 按身份分三套 payload：
+  //   主机/管理员（manager）→ 完整状态，含原始 client_id（拉黑、撤回管理等要用）
+  //   已入房成员（privileged）→ 有 IP 和聊天，但成员/点歌人只给公开成员 ID
+  //   匿名订阅 → 脱敏版（无 IP / 无聊天）
+  // 每套只序列化一次，再复用给同组客户端。
   let publicPayload = null;
   let privilegedPayload = null;
+  let managerPayload = null;
   for (const client of eventClients) {
     const response = client.response || client;
     let data;
-    if (client.privileged) {
+    if (client.manager) {
+      managerPayload ??= `event: state\ndata: ${JSON.stringify(publicState({ privileged: true, manager: true }))}\n\n`;
+      data = managerPayload;
+    } else if (client.privileged) {
       privilegedPayload ??= `event: state\ndata: ${JSON.stringify(publicState({ privileged: true }))}\n\n`;
       data = privilegedPayload;
     } else {
       publicPayload ??= `event: state\ndata: ${JSON.stringify(publicState())}\n\n`;
       data = publicPayload;
     }
-    try { response.write(data); } catch { eventClients.delete(client); }
+    writeEventClient(client, response, data);
   }
+}
+
+function writeEventClient(client, response, data) {
+  if (!response || response.writableEnded || response.destroyed) {
+    eventClients.delete(client);
+    return;
+  }
+  try { response.write(data); } catch { eventClients.delete(client); }
 }
 
 /**
@@ -1129,8 +1329,8 @@ function broadcast() {
 function broadcastLibrary(snapshot) {
   const payload = snapshot || library.snapshot();
   const data = `event: library\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const response of eventClients) {
-    try { response.write(data); } catch { eventClients.delete(response); }
+  for (const client of eventClients) {
+    writeEventClient(client, client.response || client, data);
   }
 }
 
@@ -1192,7 +1392,8 @@ function advancePlayback() {
           ...reserved.item,
           songKey: reserved.identity,
           requesterId: "__popular__",
-          requesterName: "热门随机",
+          requesterName: autoPlaySourceLabel(reserved.source),
+          autoPlaySource: reserved.source,
           pinned: false,
           createdAt: Date.now(),
         },
@@ -1241,6 +1442,9 @@ function advancePlayback() {
   void generateBlessingFor(playback.current);
   return playback.current;
 }
+
+// 会话过期时间：超过 7 天没活动的会话会被清理（与 pruneSessionsAndGhostUsers 一致）
+const SESSION_TTL_MS = 7 * 86400_000;
 
 function createSession(clientId, role) {
   const token = newToken();
@@ -1295,20 +1499,6 @@ function durationText(value, milliseconds = false) {
   let seconds = Number(value) || 0;
   if (milliseconds) seconds /= 1000;
   return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
-}
-
-/** "3:45" / "225" / 225000(毫秒) → 秒数；下载面板估大小要用。 */
-function parseDurationSeconds(value) {
-  if (value == null) return 0;
-  const text = String(value).trim();
-  if (!text) return 0;
-  if (text.includes(":")) {
-    const parts = text.split(":").map((part) => Number(part) || 0);
-    return parts.reduce((total, part) => total * 60 + part, 0);
-  }
-  const numeric = Number(text);
-  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
-  return numeric > 10_000 ? Math.round(numeric / 1000) : numeric;
 }
 
 async function searchKg(query, limit) {
@@ -1453,7 +1643,7 @@ async function searchMusic(query, platform) {
  * 浏览器 <audio> 直接播这种接口会被混合内容/跨域拦下，表现就是「明明有音源却放不出声」。
  * 这里在服务端先跟一次跳转，把真实音频直链换回来再交给前端。
  */
-async function resolveDirectAudioUrl(url, headers = {}, depth = 0) {
+async function resolveDirectAudioUrl(url, headers = {}, depth = 0, deadline = Date.now() + 2_500) {
   const raw = String(url || "");
   if (!/^https?:\/\//i.test(raw) || depth > 2) return raw;
   const passHeaders = {};
@@ -1461,10 +1651,13 @@ async function resolveDirectAudioUrl(url, headers = {}, depth = 0) {
     const value = headers?.[key] ?? headers?.[key.toUpperCase()];
     if (value) passHeaders[key === "referrer" ? "referer" : key] = String(value);
   }
-  // 先 HEAD 省流量，不支持 HEAD 的接口再退回 GET（只取响应头，不下载音频本体）
+  // 先 HEAD 省流量，不支持 HEAD 的接口再退回 GET（只取响应头，不下载音频本体）。
+  // 整个探测有 2.5 秒总时限：以前死链要 HEAD 10 秒 + GET 10 秒，一次换歌能卡二十多秒。
   for (const method of ["HEAD", "GET"]) {
+    const remaining = deadline - Date.now();
+    if (remaining < 200) break;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+    const timer = setTimeout(() => controller.abort(), Math.min(method === "HEAD" ? 1_500 : 2_000, remaining));
     try {
       const probe = await fetch(raw, { method, redirect: "follow", headers: passHeaders, signal: controller.signal });
       const finalUrl = probe.url || raw;
@@ -1487,7 +1680,7 @@ async function resolveDirectAudioUrl(url, headers = {}, depth = 0) {
           inner = extractHttpUrl(text);
         }
         if (inner && inner !== raw && inner !== finalUrl) {
-          return resolveDirectAudioUrl(inner, headers, depth + 1);
+          return resolveDirectAudioUrl(inner, headers, depth + 1, deadline);
         }
         return finalUrl;
       }
@@ -1504,6 +1697,97 @@ async function resolveDirectAudioUrl(url, headers = {}, depth = 0) {
     }
   }
   return raw;
+}
+
+/** 读响应体开头一小段（最多 limit 字节）：已经是认识的音频格式或明显不是文本就立刻停，不下载整首歌。 */
+async function readResponsePrefix(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks = [];
+  let size = 0;
+  try {
+    while (size < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.length) continue;
+      chunks.push(Buffer.from(value));
+      size += value.length;
+      const head = Buffer.concat(chunks, size);
+      const format = audioHeaderFormat(head);
+      if (format === "text") continue;
+      if (format !== "unknown") break;        // 已认出音频格式（或明确是加密/未知），够判断了
+      if (size >= 64) break;
+    }
+  } finally {
+    try { await reader.cancel(); } catch (error) { /* 取消失败不影响判断 */ }
+  }
+  return Buffer.concat(chunks, size).subarray(0, limit);
+}
+
+/**
+ * 探测一个音源解析结果是不是浏览器真的能播的音频直链：跟着跳转拿到最终地址，再取文件头判断格式。
+ * 以前服务端只看「是不是 http(s) 链接」就返回 200：酷我母带档返回的 .mflac 是加密格式，
+ * 有些音源给的是已失效的死链，浏览器 <audio> 一加载就报错，前端只能把整首歌判失败跳过 ——
+ * 这正是「很多歌点开播不了」的主要来源。playable=false 时调用方应降档重试。
+ * @returns {Promise<{url: string, playable: boolean, reason?: string, format?: string}>}
+ */
+async function inspectPlayableAudio(rawUrl, headers = {}, depth = 0, deadline = Date.now() + 3_000) {
+  const raw = String(rawUrl || "");
+  if (!/^https?:\/\//i.test(raw)) return { url: raw, playable: false, reason: "地址无效" };
+  const passHeaders = {};
+  for (const key of ["referer", "referrer", "user-agent", "cookie"]) {
+    const value = headers?.[key] ?? headers?.[key.toUpperCase()];
+    if (value) passHeaders[key === "referrer" ? "referer" : key] = String(value);
+  }
+  let tryWithoutRange = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining < 300) return { url: raw, playable: false, reason: "探测超时" };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(2_600, remaining));
+    try {
+      const probe = await fetch(raw, {
+        method: "GET",
+        redirect: "follow",
+        headers: tryWithoutRange ? passHeaders : { ...passHeaders, range: "bytes=0-24575" },
+        signal: controller.signal,
+      });
+      const finalUrl = /^https?:\/\//i.test(probe.url || "") ? probe.url : raw;
+      if (!probe.ok) {
+        try { await probe.body?.cancel(); } catch (error) { /* ignore */ }
+        // 个别 CDN 不认 Range：去掉 Range 再试一次
+        if (!tryWithoutRange && probe.status >= 400 && probe.status !== 403 && probe.status !== 404) {
+          tryWithoutRange = true;
+          continue;
+        }
+        return { url: finalUrl, playable: false, reason: `HTTP ${probe.status}` };
+      }
+      const prefix = await readResponsePrefix(probe, 24_576);
+      if (!prefix.length) return { url: finalUrl, playable: false, reason: "返回内容为空" };
+      const format = audioHeaderFormat(prefix);
+      if (isPlayableAudioFormat(format)) {
+        return { url: finalUrl, playable: true, format };
+      }
+      // 有的音源接口返回 JSON / 文本包一层真实地址（如 mcp.nianxinxz.com）：拆开后继续探测里面的地址
+      if (format === "text" && depth < 2) {
+        const text = prefix.toString("utf8");
+        let inner = "";
+        try { inner = extractHttpUrl(JSON.parse(text)); } catch (error) { inner = extractHttpUrl(text); }
+        if (inner && inner !== raw && inner !== finalUrl) {
+          return inspectPlayableAudio(inner, headers, depth + 1, deadline);
+        }
+        return { url: finalUrl, playable: false, reason: "返回的是网页/文本而不是音频" };
+      }
+      return { url: finalUrl, playable: false, reason: "不是浏览器能播放的音频格式（可能是加密格式）" };
+    } catch (error) {
+      const aborted = error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")));
+      return { url: raw, playable: false, reason: aborted ? "探测超时" : "直链无法访问" };
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  }
+  return { url: raw, playable: false, reason: "直链无法访问" };
 }
 
 /* v15 · 榜单扩到 54 个：四个平台的热歌 / 新歌 / 飙升之外，把各平台自己的
@@ -2412,15 +2696,31 @@ function resetCompletedChartRound(songs, config, blacklisted) {
  * @returns {Promise<null | {item: object, identity: string, level: string, bucket: string, chartVersion: number, mode: string}>}
  */
 async function pickPopularItem() {
-  const snapshot = await ensureChartPool();
+  const config = autoPlayConfig();
+  const source = config.autoPlaySource;
+  let snapshot;
+  if (source === "hot") {
+    snapshot = await ensureChartPool();
+  } else {
+    // 曲库来源（红心 / 自建歌单）：不走榜单接口，直接拿 host 库里的曲目
+    snapshot = {
+      version: 0,
+      fetchedAt: Date.now(),
+      mode: "library",
+      sources: [],
+      sourceSongs: {},
+      newSongIds: new Set(),
+      songs: autoPlayLibraryPool(source),
+    };
+  }
   const pool = snapshot.songs;
-  autoPlayLog("popular-fetched", { fetched: pool.length, mode: snapshot.mode, chartVersion: snapshot.version, chartFetchedAt: snapshot.fetchedAt, sources: snapshot.sources });
+  autoPlayLog("popular-fetched", { fetched: pool.length, mode: snapshot.mode, source, chartVersion: snapshot.version, chartFetchedAt: snapshot.fetchedAt, sources: snapshot.sources });
   const blacklisted = new Set(db.prepare("SELECT song_key FROM song_blacklist").all().map((entry) => entry.song_key));
   const allowed = pool.filter((item) => !blacklisted.has(songKey(item)));
   const blacklistedFiltered = pool.length - allowed.length;
-  const config = autoPlayConfig();
   const history = recentPlaybackHistory(config.historyMaxSize);
-  const currentChartPlayedSet = resetCompletedChartRound(allowed, config, blacklisted);
+  // 只有热门榜单来源才参与「本轮榜单走完重置」；曲库来源不碰榜单轮次记录
+  const currentChartPlayedSet = source === "hot" ? resetCompletedChartRound(allowed, config, blacklisted) : new Set();
   const selection = selectAutoPlayCandidate(allowed, history, config, {
     currentChartPlayedSet,
     newChartSongs: new Set(snapshot.newSongIds),
@@ -2464,6 +2764,7 @@ async function pickPopularItem() {
     bucket: selection.bucket,
     chartVersion: snapshot.version,
     mode: snapshot.mode,
+    source,
   };
 }
 
@@ -2485,7 +2786,8 @@ async function startPopularIfIdle() {
         ...item,
         songKey: picked.identity,
         requesterId: "__popular__",
-        requesterName: "热门随机",
+        requesterName: autoPlaySourceLabel(picked.source),
+        autoPlaySource: picked.source,
         pinned: false,
         createdAt: Date.now(),
       },
@@ -3560,41 +3862,158 @@ async function neteaseLyrics(title, artist, duration) {
   return null;
 }
 
-/** 跨源搜词：本源没歌词时，拿「歌名 + 歌手」去别的音源搜同名同长度的歌，借它的词。
- *  候选直接走 lyricsFor（它自己会缓存到候选自己的 key 上），crossSearch:false 防止
- *  「A 源搜到 B、B 又搜回 A」来回递归。 */
-async function searchLyricsAcrossSources(item) {
+/* ---------------- r79 · 歌词搜索：列出各平台候选，由用户挑一份 ----------------
+   以前「找一下歌词」直接拿跨源搜到的第一份词顶上去，搜错版本（Live / 伴奏 / 同名不同歌）
+   用户只能将错就错。r79 起改成「先展示搜索结果，用户点了才用」：
+   拿「歌名 + 歌手」搜其余平台 → 按 歌名相似度 + 歌手是否对得上 + 时长差 + 版本词
+   打分排序 → 逐条取歌词，只留真有词的 → 带上首句预览返回。
+   选中的那份存 custom_lyrics（kind=search），和上传的歌词一样优先级最高，随时能删。
+   打分 / 预览 / 版本词等纯函数在 ./lyric-search.mjs（有独立单测）。 */
+
+async function searchLyricCandidates(item) {
   const title = String(item?.title || "").trim();
-  if (!title || item?.type !== "music") return null;
+  if (!title || item?.type !== "music") return { query: "", results: [] };
   const artist = String(item?.artist || "").trim();
   const keyword = artist ? `${title} ${artist}` : title;
-  const normalizeName = (value) => String(value || "").toLowerCase().replace(/[\s\-_()（）[\]【】'·]/g, "");
-  const target = normalizeName(title);
-  if (!target) return null;
-  const duration = parseDurationSeconds(item.duration)
-    || parseDurationSeconds(item.rawInfo?.interval)
-    || parseDurationSeconds(item.rawInfo?.Duration)
-    || 0;
-  const hasContent = (text) => String(text || "").replace(/\[[^\]]*\]/g, "").trim().length > 0;
-  for (const sourceKey of ["wy", "tx", "kw", "kg"]) {
-    if (sourceKey === String(item.sourceKey || "")) continue;
-    const searchFn = musicSearchers[sourceKey];
-    if (!searchFn) continue;
-    try {
-      const candidates = await searchFn(keyword, 8);
-      for (const candidate of candidates || []) {
-        if (normalizeName(candidate.title) !== target) continue;
-        // 时长差超过 8 秒多半是另一个版本（Live / Remix），歌词踩不上音频
-        const seconds = parseDurationSeconds(candidate.duration);
-        if (duration > 0 && seconds > 0 && Math.abs(seconds - duration) > 8) continue;
-        const borrowed = await lyricsFor(candidate, { crossSearch: false });
-        if (hasContent(borrowed.lyric)) return borrowed;
-      }
-    } catch {
-      // 单个音源搜不到/挂了就换下一个
+  const ownSource = String(item?.sourceKey || "");
+  const sourceKeys = Object.keys(musicSearchers).filter((key) => key !== ownSource);
+  const settled = await Promise.allSettled(sourceKeys.map((key) => musicSearchers[key](keyword, 8)));
+  const candidates = [];
+  settled.forEach((result, index) => {
+    if (result.status !== "fulfilled") return;
+    for (const candidate of result.value || []) {
+      const scored = scoreLyricCandidate(item, candidate);
+      if (!scored || scored.score < 55) continue;
+      candidates.push({ candidate, scored, sourceKey: sourceKeys[index] });
     }
+  });
+  candidates.sort((a, b) => b.scored.score - a.scored.score);
+  // 同一平台里歌名/歌手/时长都一样的重复条目只留分最高的那条
+  const seen = new Set();
+  const picked = [];
+  for (const entry of candidates) {
+    const dedupeKey = `${entry.sourceKey}|${lyricMatchKey(entry.candidate.title)}|${lyricMatchKey(entry.candidate.artist)}|${entry.scored.candSeconds}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    picked.push(entry);
+    if (picked.length >= 12) break;
+  }
+  // 逐条取歌词（lyricsFor 会缓存到候选自己的 key 上；crossSearch:false 防递归）
+  const results = await Promise.all(picked.map(async (entry) => {
+    const { candidate, scored, sourceKey } = entry;
+    let lyrics = { lyric: "", tlyric: "", yrc: "", ytlrc: "" };
+    try {
+      lyrics = await lyricsFor(candidate, { crossSearch: false });
+    } catch {
+      // 单个候选取词失败就当这条没词
+    }
+    const lyric = String(lyrics?.lyric || "");
+    if (!lyricHasContent(lyric)) return null;
+    return {
+      sourceKey,
+      sourceName: candidate.sourceName || LYRIC_SOURCE_LABELS[sourceKey] || sourceKey,
+      id: String(candidate.id || ""),
+      title: String(candidate.title || ""),
+      artist: String(candidate.artist || ""),
+      album: String(candidate.album || ""),
+      duration: String(candidate.duration || ""),
+      durationSeconds: scored.candSeconds,
+      durationDiff: scored.durationDiff,
+      score: scored.score,
+      sameTitle: scored.sameTitle,
+      artistMatched: scored.artistMatched,
+      differentVersion: scored.differentVersion,
+      preview: lyricPreviewText(lyric),
+      lyric: lyric.slice(0, 200_000),
+      tlyric: String(lyrics?.tlyric || "").slice(0, 100_000),
+      yrc: String(lyrics?.yrc || "").slice(0, 300_000),
+      ytlrc: String(lyrics?.ytlrc || "").slice(0, 200_000),
+    };
+  }));
+  return { query: keyword, results: results.filter(Boolean) };
+}
+
+/* ---------------- QQ QRC / 酷狗 KRC 逐字歌词 ----------------
+   QQ 的 musicu GetPlayLyricInfo（qrc=1）回加密 QRC 逐字轨，解出来转成 YRC 给前端；
+   接口失败、没逐字或解不开时回退旧接口。酷狗同理先试 fmt=krc，再退 fmt=lrc。 */
+const QRC_HEADERS = { "content-type": "application/json", referer: "https://y.qq.com/", origin: "https://y.qq.com" };
+const KG_LYRIC_HEADERS = {
+  "KG-RC": "1",
+  "KG-THash": "expand_search_manager.cpp:852736169:451",
+};
+
+// QRC 文本（<QrcInfos> 包装或裸 `[起点,时长]…`）→ { lines, lrc, yrc }；普通 LRC 返回 null
+function qrcFieldToLyrics(decoded) {
+  const text = String(decoded || "").trim();
+  if (!text) return null;
+  if (text.startsWith("<") || /^\[\d+,\d+\]/m.test(text)) {
+    const conv = qrcTextToYrc(text);
+    if (conv) return conv;
   }
   return null;
+}
+
+async function txWordLyrics(songMid) {
+  const mid = String(songMid || "").trim();
+  if (!mid) return null;
+  const param = {
+    lrc_t: 0, qrc: 1, qrc_t: 0, roma: 1, roma_t: 0, trans: 1, trans_t: 0,
+    needSingingAnnotations: false, type: 0,
+  };
+  if (/^\d+$/.test(mid)) param.songID = Number(mid);
+  else { param.songMID = mid; param.songMid = mid; }
+  const payload = {
+    comm: { ct: "24", cv: "0", v: "0" },
+    req_0: { module: "music.musichallSong.PlayLyricInfo", method: "GetPlayLyricInfo", param },
+  };
+  let data;
+  try {
+    const response = await fetch("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+      method: "POST",
+      headers: { ...commonHeaders, ...QRC_HEADERS },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const text = await response.text();
+    if (Buffer.byteLength(text) > 8_000_000) return null;
+    data = JSON.parse(text)?.req_0?.data;
+  } catch {
+    return null;
+  }
+  if (!data) return null;
+  const lyricText = decodeLyricField(data.lyric);
+  const main = qrcFieldToLyrics(lyricText);
+  const transText = decodeLyricField(data.trans);
+  const trans = qrcFieldToLyrics(transText);
+  const result = { lrc: "", yrc: "", tlyric: "", ytlrc: "" };
+  if (main) {
+    result.lrc = main.lrc;
+    result.yrc = main.yrc;
+  } else if (/\[\d{1,3}:\d{1,2}/.test(lyricText)) {
+    // 接口只回了普通 LRC
+    result.lrc = lyricText;
+  }
+  if (trans) {
+    result.tlyric = trans.lrc;
+    result.ytlrc = trans.yrc;
+  } else if (/\[\d{1,3}:\d{1,2}/.test(transText)) {
+    result.tlyric = transText;
+  }
+  if (!result.yrc && !result.lrc) return null;
+  return result;
+}
+
+async function kgWordLyrics(candidate) {
+  if (!candidate?.id || !candidate?.accesskey) return null;
+  try {
+    const download = await fetchJson(`https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(candidate.id)}&accesskey=${encodeURIComponent(candidate.accesskey)}&fmt=krc&charset=utf8`, KG_LYRIC_HEADERS);
+    if (!download?.content) return null;
+    const text = krcDecrypt(download.content);
+    return text ? krcTextToYrc(text) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function lyricsFor(item, options = {}) {
@@ -3602,11 +4021,21 @@ async function lyricsFor(item, options = {}) {
   const key = songKey(item);
   // forceSearch（「找一下歌词」按钮）：上次空结果的缓存不作数，重新抓一遍再试跨源
   if (!options.forceSearch && lyricsCache.has(key)) return lyricsCache.get(key);
-  // 用户手动上传的自定义歌词优先级最高：存过就用它，不再去各音源抓，
-  // 「找一下歌词」也不能把它顶掉
-  const custom = db.prepare("SELECT lyric FROM custom_lyrics WHERE song_key = ?").get(key);
+  // 用户手动上传 / 搜索结果里挑的自定义歌词优先级最高：存过就用它，不再去各音源抓，
+  // 「找一下歌词」也不能把它顶掉；删掉（DELETE /api/lyrics/custom）后回到音源自带的词。
+  const custom = db.prepare("SELECT lyric, tlyric, yrc, ytlrc, uploader, kind, origin, updated_at FROM custom_lyrics WHERE song_key = ?").get(key);
   if (custom) {
-    const result = { lyric: custom.lyric, tlyric: "", yrc: "", ytlrc: "" };
+    const result = {
+      lyric: custom.lyric || "",
+      tlyric: custom.tlyric || "",
+      yrc: custom.yrc || "",
+      ytlrc: custom.ytlrc || "",
+      custom: true,
+      customKind: custom.kind || "upload",
+      customOrigin: custom.origin || "",
+      customUploader: custom.uploader || "",
+      customUpdatedAt: Number(custom.updated_at) || 0,
+    };
     if (lyricsCache.size >= 300) lyricsCache.delete(lyricsCache.keys().next().value);
     lyricsCache.set(key, result);
     return result;
@@ -3627,9 +4056,17 @@ async function lyricsFor(item, options = {}) {
     yrc = body.yrc;
     ytlrc = body.ytlrc;
   } else if (source === "tx") {
-    const body = await fetchJson(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(id)}&format=json&nobase64=1`, { referer: "https://y.qq.com/" });
-    lyric = decodeLyricPayload(body?.lyric);
-    tlyric = decodeLyricPayload(body?.trans);
+    const word = await txWordLyrics(id);
+    if (word) {
+      lyric = word.lrc;
+      yrc = word.yrc;
+      tlyric = word.tlyric;
+      ytlrc = word.ytlrc;
+    } else {
+      const body = await fetchJson(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(id)}&format=json&nobase64=1`, { referer: "https://y.qq.com/" });
+      lyric = decodeLyricPayload(body?.lyric);
+      tlyric = decodeLyricPayload(body?.trans);
+    }
   } else if (source === "kw") {
     const body = await fetchJson(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(id)}&httpsStatus=1`, { referer: "https://www.kuwo.cn/" });
     lyric = (body?.data?.lrclist || []).map((line) => {
@@ -3640,17 +4077,17 @@ async function lyricsFor(item, options = {}) {
   } else if (source === "kg") {
     const duration = Number(raw.Duration ?? raw.duration ?? 0);
     const hash = String(raw.hash ?? raw.FileHash ?? "");
-    const search = await fetchJson(`https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(item.title)}&hash=${encodeURIComponent(hash)}&timelength=${Math.round(duration)}&lrctxt=1`, {
-      "KG-RC": "1",
-      "KG-THash": "expand_search_manager.cpp:852736169:451",
-    });
+    const search = await fetchJson(`https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(item.title)}&hash=${encodeURIComponent(hash)}&timelength=${Math.round(duration)}&lrctxt=1`, KG_LYRIC_HEADERS);
     const candidate = search?.candidates?.[0];
     if (candidate) {
-      const download = await fetchJson(`https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(candidate.id)}&accesskey=${encodeURIComponent(candidate.accesskey)}&fmt=lrc&charset=utf8`, {
-        "KG-RC": "1",
-        "KG-THash": "expand_search_manager.cpp:852736169:451",
-      });
-      if (download?.content) lyric = Buffer.from(download.content, "base64").toString("utf8");
+      const word = await kgWordLyrics(candidate);
+      if (word) {
+        lyric = word.lrc;
+        yrc = word.yrc;
+      } else {
+        const download = await fetchJson(`https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(candidate.id)}&accesskey=${encodeURIComponent(candidate.accesskey)}&fmt=lrc&charset=utf8`, KG_LYRIC_HEADERS);
+        if (download?.content) lyric = Buffer.from(download.content, "base64").toString("utf8");
+      }
     }
   } else if (source === "mg") {
     const rawUrl = String(raw.lyricUrl ?? raw.lrcUrl ?? raw.mrcurl ?? raw.trcUrl ?? "");
@@ -3679,22 +4116,9 @@ async function lyricsFor(item, options = {}) {
     }
   }
 
-  // 跨源兜底：本源一行词都没拿到时，去其他音源搜同名歌借词。
-  // 只在「找一下歌词」按钮（forceSearch）时触发——纯音乐/伴奏很常见，每次加载都
-  // 自动搜四个源纯属浪费，还会拖慢正常歌词的返回。crossSearch:false 防递归。
-  if (options.forceSearch && options.crossSearch !== false && !String(lyric || "").replace(/\[[^\]]*\]/g, "").trim()) {
-    try {
-      const borrowed = await searchLyricsAcrossSources(item);
-      if (borrowed) {
-        lyric = borrowed.lyric;
-        tlyric = borrowed.tlyric;
-        yrc = borrowed.yrc || "";
-        ytlrc = borrowed.ytlrc || "";
-      }
-    } catch {
-      // 借不到就维持原样
-    }
-  }
+  // r79 · 不再在 forceSearch 时自动跨源借词：别的平台搜到的歌词可能是另一个版本
+  // （Live / 伴奏 / 同名不同歌），直接套上去用户只能将错就错。需要时前端调
+  // POST /api/lyrics/search 把候选列出来让用户自己挑（见 searchLyricCandidates）。
 
   // 有些平台把译文直接混在原文里（同一时间戳两行），前端解析时会自己拆，
   // 这里只补独立译文轨拿得到的部分
@@ -4179,6 +4603,123 @@ function serveBlessingFont(response, pathname) {
   return true;
 }
 
+/* ---------------- 自定义默认专辑封面（r79，房间级、持久化） ----------------
+   控制台上传一张图：歌曲没有封面（或封面地址加载失败）时各端拿它显示专辑封面。
+   存 dataDir/default-cover/default-cover.<真实扩展名>，一次只留一张；
+   GET /api/default-cover/<文件名>?v=mtime 对外提供（URL 带 mtime 防旧缓存）。 */
+const DEFAULT_COVER_MAX_BYTES = 10 * 1024 * 1024;
+const DEFAULT_COVER_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+const DEFAULT_COVER_MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+let defaultCoverDir = path.join(dataDir, "default-cover");
+fs.mkdirSync(defaultCoverDir, { recursive: true });
+
+function defaultCoverInfo() {
+  try {
+    const entries = fs.readdirSync(defaultCoverDir).filter((name) => /^default-cover\.(png|jpe?g|webp|gif)$/i.test(name));
+    if (!entries.length) return null;
+    // 只留一张；极端情况下目录里有多个（手动拷进去的），按 新→旧 取 mtime 最新的那张
+    const name = entries.map((entry) => ({ entry, mtime: fs.statSync(path.join(defaultCoverDir, entry)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)[0].entry;
+    const filePath = path.join(defaultCoverDir, name);
+    const stat = fs.statSync(filePath);
+    const ext = path.extname(name).toLowerCase();
+    return {
+      name,
+      url: `/api/default-cover/${name}?v=${Math.floor(stat.mtimeMs)}`,
+      size: stat.size,
+      contentType: DEFAULT_COVER_MIME[ext] || "application/octet-stream",
+    };
+  } catch { return null; }
+}
+
+/** 按文件头判断真实图片类型（不信任扩展名 / 浏览器声明）；返回规范扩展名，认不出返回 ""。 */
+function sniffImageExtension(head) {
+  if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 && head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a) return ".png";
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return ".jpg";
+  if (head.length >= 6 && head.subarray(0, 4).toString("latin1") === "GIF8") return ".gif";
+  if (head.length >= 12 && head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP") return ".webp";
+  return "";
+}
+
+async function saveDefaultCover(request) {
+  const originalName = path.basename(decodedFileName(request.headers["x-file-name"] || "默认封面")).slice(0, 180);
+  const ext = path.extname(originalName).toLowerCase();
+  if (!DEFAULT_COVER_EXTS.includes(ext)) throw new Error("只支持 PNG / JPG / WebP / GIF 图片");
+  const declaredBytes = Number(request.headers["content-length"]) || 0;
+  if (declaredBytes > DEFAULT_COVER_MAX_BYTES) throw new Error("图片最大 10MB");
+  const temporary = path.join(defaultCoverDir, "default-cover.uploading");
+  const output = fs.createWriteStream(temporary, { flags: "w" });
+  let bytes = 0;
+  try {
+    for await (const chunk of request) {
+      bytes += chunk.length;
+      if (bytes > DEFAULT_COVER_MAX_BYTES) throw new Error("图片最大 10MB");
+      if (!output.write(chunk)) await new Promise((resolve) => output.once("drain", resolve));
+    }
+    await new Promise((resolve, reject) => {
+      output.once("error", reject);
+      output.end(resolve);
+    });
+    if (!bytes) throw new Error("图片内容为空");
+    // 魔数校验并按真实类型落扩展名（.jpeg 统一存成 .jpg），脏文件 / 改名伪装一律拒收
+    const head = Buffer.alloc(16);
+    const fd = fs.openSync(temporary, "r");
+    let read = 0;
+    try { read = fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
+    const realExt = sniffImageExtension(head.subarray(0, read));
+    if (!realExt) throw new Error("文件看起来不是有效的图片（支持 PNG / JPG / WebP / GIF）");
+    const destination = path.join(defaultCoverDir, `default-cover${realExt}`);
+    for (const name of fs.readdirSync(defaultCoverDir)) {
+      if (/^default-cover\.(png|jpe?g|webp|gif)$/i.test(name) && name !== `default-cover${realExt}`) {
+        try { fs.unlinkSync(path.join(defaultCoverDir, name)); } catch {}
+      }
+    }
+    fs.renameSync(temporary, destination);
+  } catch (error) {
+    output.destroy();
+    try { fs.unlinkSync(temporary); } catch {}
+    throw error;
+  }
+  return defaultCoverInfo();
+}
+
+function serveDefaultCover(response, pathname) {
+  // URL 形如 /api/default-cover/default-cover.png?v=...：只认 basename + 固定文件名，防目录穿越
+  const name = path.basename(String(pathname || "").replace("/api/default-cover/", ""));
+  const target = /^default-cover\.(png|jpe?g|webp|gif)$/i.test(name) ? name : "";
+  const filePath = target ? path.join(defaultCoverDir, target) : "";
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  const mime = DEFAULT_COVER_MIME[path.extname(filePath).toLowerCase()] || "application/octet-stream";
+  streamFileToResponse(response, filePath, {
+    status: 200,
+    headers: {
+      "content-type": mime,
+      // 封面会随管理员重传替换（URL 里的 ?v=mtime 已区分），不缓存旧的
+      "cache-control": "no-cache",
+      "x-content-type-options": "nosniff",
+    },
+  });
+  return true;
+}
+
+/** 没有可用的歌曲封面时直接回管理员设置的自定义默认封面（/api/cover/by-song 兜底）。 */
+function sendDefaultCover(response) {
+  const info = defaultCoverInfo();
+  if (!info) return false;
+  try {
+    const buffer = fs.readFileSync(path.join(defaultCoverDir, info.name));
+    response.writeHead(200, {
+      "content-type": info.contentType,
+      "content-length": buffer.length,
+      "cache-control": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-default-cover": "1",
+    });
+    response.end(buffer);
+    return true;
+  } catch { return false; }
+}
+
 /* ---------------- 多音源库 ----------------
    source_list   存 [{id, name, code}]，数组顺序就是尝试优先级
    source_active 是默认音源的 id
@@ -4351,7 +4892,7 @@ function markSourceFailure(id, source, error) {
     sourceSoftCooldown.delete(key);
     return;
   }
-  if (/超时|timeout|timed out|未找到有效链接/i.test(text)) sourceSoftCooldown.set(key, Date.now() + 20_000);
+  if (/超时|timeout|timed out|未找到有效链接|无法播放/i.test(text)) sourceSoftCooldown.set(key, Date.now() + 20_000);
 }
 function clearSourceFailure(id, source) {
   sourceHardCooldown.delete(cooldownKey(id, source));
@@ -4463,31 +5004,11 @@ function rememberResolvedSource(sourceInfo, musicInfo) {
   broadcast();
 }
 
-async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}, excludeSourceIds = [], record = true }) {
-  const list = getSourceList();
-  if (!list.length) return { ok: false, status: 502, error: "还没有导入任何音源，请先在管理页添加" };
-  const preferredId = activeSourceId();
-  // 客户端发现「只有试听」后会点名换掉那一个音源脚本，同一个平台还有别的脚本可用，
-  // 不能因为一个脚本给试听就把整个平台拉黑。
-  const excludedIds = new Set(
-    (Array.isArray(excludeSourceIds) ? excludeSourceIds : [])
-      .map((id) => String(id || "").trim())
-      .filter(Boolean)
-      .slice(0, 12),
-  );
-  // 顺序等待是过去「点了歌半分钟没声音」的主因：坏音源一个个白等超时。
-  // 改成并行发出去，谁先给出可用地址就用谁；默认音源给 1.8 秒优先窗口。
-  const attemptOrder = sourceAttemptOrder();
-  const wanted = attemptOrder.filter((id) => !excludedIds.has(id));
-  const candidates = wanted.length ? wanted : attemptOrder;
-  // 已知「只给试听」的音源先避让，但全部避让时仍要试，免得整间房没歌
-  const usable = candidates.filter((id) => !hardCooldownActive(id, source) && !previewOnlyActive(id, source));
-  const order = (usable.length ? usable : candidates)
-    .slice()
-    .sort((left, right) => Number(softCooldownActive(left, source)) - Number(softCooldownActive(right, source)));
+/** 在一个档位上让所有音源并行赛跑：谁先给出可用地址用谁；没完整版就把试听留给客户端兜底。 */
+async function resolveQualityAtSources({ list, candidates, preferredId, source, musicInfo, quality, timeoutMs }) {
   // 试听结果先留着：万一所有音源都只有试听，至少还能放最长的那段（老行为）
   const previewHits = [];
-  const tasks = order.map((id) => ({
+  const tasks = candidates.map((id) => ({
     id,
     promise: (async () => {
       const item = list.find((entry) => entry.id === id);
@@ -4507,7 +5028,7 @@ async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}
         }
         const result = await withResolveTimeout(
           resolveMusicUrl(runtime, source, musicInfo, quality),
-          5_500,
+          timeoutMs,
           "解析超时",
         );
         const rawUrl = String(result.url || "");
@@ -4527,26 +5048,79 @@ async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}
       }
     })(),
   }));
-
   const { winner, results } = await raceFirstResolved(tasks, preferredId, 1_800);
-  // 没有完整版、但至少有人给了试听：把试听交给客户端（客户端会提示并挑最长的一段）
   let chosen = winner;
   let previewOnly = false;
+  // 没有完整版、但至少有人给了试听：把试听交给客户端（客户端会提示并挑最长的一段）
   if (!chosen && previewHits.length) {
     chosen = previewHits[0];
     previewOnly = true;
   }
-  if (chosen) {
-    // 音源多数只给跳转接口，先换出真实音频直链，否则前端 <audio> 播不了
+  return { chosen, previewOnly, results };
+}
+
+async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}, excludeSourceIds = [], record = true }) {
+  const list = getSourceList();
+  if (!list.length) return { ok: false, status: 502, error: "还没有导入任何音源，请先在管理页添加" };
+  const preferredId = activeSourceId();
+  // 客户端发现「只有试听」后会点名换掉那一个音源脚本，同一个平台还有别的脚本可用，
+  // 不能因为一个脚本给试听就把整个平台拉黑。
+  const excludedIds = new Set(
+    (Array.isArray(excludeSourceIds) ? excludeSourceIds : [])
+      .map((id) => String(id || "").trim())
+      .filter(Boolean)
+      .slice(0, 12),
+  );
+  // 顺序等待是过去「点了歌半分钟没声音」的主因：坏音源一个个白等超时。
+  // 改成并行发出去，谁先给出可用地址就用谁；默认音源给 1.8 秒优先窗口。
+  const attemptOrder = sourceAttemptOrder();
+  const wanted = attemptOrder.filter((id) => !excludedIds.has(id));
+  const candidates = wanted.length ? wanted : attemptOrder;
+  // 首选档位拿到的地址浏览器放不了（酷我母带的加密 .mflac、失效死链…）时，以前照样回 200
+  // 给前端，前端播不出来就整首跳过——表现为「很多歌点开播不了」。现在自动往下降档重试。
+  const qualityChain = resolveQualityChain(quality, PLAYBACK_QUALITY_KEYS);
+  const startedAt = Date.now();
+  const RESOLVE_TOTAL_BUDGET_MS = 14_000;
+  const notes = [];          // 各档位「地址放不了」的原因
+  let failures = [];         // 最后一个全员失败的档位里，各音源的失败原因
+  for (let step = 0; step < qualityChain.length; step += 1) {
+    const stepQuality = qualityChain[step];
+    const elapsed = Date.now() - startedAt;
+    if (step > 0 && elapsed > RESOLVE_TOTAL_BUDGET_MS - 800) break;
+    const timeoutMs = step === 0 ? 5_500 : Math.max(1_200, Math.min(5_500, RESOLVE_TOTAL_BUDGET_MS - elapsed));
+    // 已知「只给试听」的音源先避让，但全部避让时仍要试，免得整间房没歌
+    const usable = candidates.filter((id) => !hardCooldownActive(id, source) && !previewOnlyActive(id, source));
+    const order = (usable.length ? usable : candidates)
+      .slice()
+      .sort((left, right) => Number(softCooldownActive(left, source)) - Number(softCooldownActive(right, source)));
+    const { chosen, previewOnly, results } = await resolveQualityAtSources({
+      list, candidates: order, preferredId, source, musicInfo, quality: stepQuality, timeoutMs,
+    });
+    if (!chosen) {
+      // 这个档位所有音源都没结果：多半是歌本身没源，不再往下降档白等
+      failures = results.filter((entry) => !entry.ok).map((entry) => `${entry.label}：${entry.error}`);
+      break;
+    }
     try {
-      const url = await resolveDirectAudioUrl(chosen.rawUrl, chosen.result.headers || {});
+      // 音源多数只给跳转接口 / 包装页：探测的同时换出最终直链并看文件头，确认浏览器真能播。
+      // 试听片段不拦（客户端会提示并挑最长的一段）；完整版放不了就记下来降档重试。
+      const headers = chosen.result.headers || {};
+      const inspected = previewOnly
+        ? { url: await resolveDirectAudioUrl(chosen.rawUrl, headers), playable: true }
+        : await inspectPlayableAudio(chosen.rawUrl, headers);
+      if (!inspected.playable) {
+        const reason = `${stepQuality} 档返回的音频无法播放（${inspected.reason}）`;
+        notes.push(`${chosen.label}：${reason}`);
+        markSourceFailure(chosen.id, source, `无法播放：${inspected.reason}`);
+        continue;
+      }
       // 记下「当前这首实际是哪个音源脚本解析出来的」，管理页用它显示播放音源。
       // 换源重试时后一次成功会覆盖前一次，正好对应最终在放的那份地址。
       const sourceInfo = {
         id: chosen.id,
         name: chosen.label,
         platform: chosen.result.source || source,
-        quality: chosen.result.quality || quality,
+        quality: chosen.result.quality || stepQuality,
         switched: chosen.id !== preferredId,
         previewOnly,
         at: Date.now(),
@@ -4557,10 +5131,10 @@ async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}
         ok: true,
         rawUrl: chosen.rawUrl,
         payload: {
-          url,
+          url: inspected.url,
           source: chosen.result.source || source,
-          quality: chosen.result.quality || quality,
-          headers: chosen.result.headers || {},
+          quality: chosen.result.quality || stepQuality,
+          headers,
           sourceId: chosen.id,
           sourceName: chosen.label,
           switched: chosen.id !== preferredId,
@@ -4571,11 +5145,16 @@ async function resolveMusicUrlForHost({ source, quality = "320k", musicInfo = {}
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       markSourceFailure(chosen.id, source, message);
-      results.push({ ok: false, label: chosen.label, error: message });
+      notes.push(`${chosen.label}：${message}`);
+      continue;
     }
   }
-  const failures = results.filter((entry) => !entry.ok).map((entry) => `${entry.label}：${entry.error}`);
-  return { ok: false, status: 502, error: `所有音源都无法解析这首歌（${failures.join("；")}）` };
+  const details = failures.length ? [...notes, ...failures] : notes;
+  return {
+    ok: false,
+    status: 502,
+    error: `所有音源都无法解析这首歌（${details.join("；") || "没有音源能给出可播放的地址"}）`,
+  };
 }
 
 /* ---------------- 歌曲下载：档位探测 + 落盘 ----------------
@@ -4795,8 +5374,24 @@ function finishPrefetchJob(job, state, extra = {}) {
   if (activePrefetchJob === job) activePrefetchJob = null;
   return done;
 }
-// 预取限速（字节/秒）：后台下载不能把正在播放的那首的带宽抢光
+// 预取限速（字节/秒）：后台下载不能把正在播放的那首的带宽抢光。
+// 当前曲是外网直链在播时再压到 1.5MB/s；当前曲本身已在本地缓存（或没在播）才用满速。
 const PREFETCH_BYTES_PER_SECOND = 3 * 1024 * 1024;
+const PREFETCH_BYTES_WHILE_STREAMING = 1.5 * 1024 * 1024;
+function currentPlaybackIsLocal() {
+  const playing = playback.current;
+  if (!playing) return false;
+  const platform = itemPlatform(playing);
+  if (platform === "local") return true;
+  const id = String(playing.id || "");
+  if (!platform || !id || playing.type === "bilibili") return false;
+  try { return audioCache.has(audioCacheKey(platform, id)); } catch { return false; }
+}
+function prefetchBytesPerSecond() {
+  const playing = playback.current;
+  if (playing && playback.status === "playing" && !currentPlaybackIsLocal()) return PREFETCH_BYTES_WHILE_STREAMING;
+  return PREFETCH_BYTES_PER_SECOND;
+}
 
 const PLATFORM_ALIASES = { qq: "tx", netease: "wy", kuwo: "kw", kugou: "kg", migu: "mg" };
 
@@ -4846,6 +5441,7 @@ async function downloadIntoAudioCache({ key, url, headers, meta, signal, onProgr
   if (capBytes > 0 && declared > capBytes) throw new Error("文件超过缓存上限");
   let written = 0;
   const startedAt = Date.now();
+  const bytesPerSecond = prefetchBytesPerSecond();
   // 限速：预取是后台任务，不能把正在播放那一首的带宽抢光（实测不限速时 100MB+ 母带
   // 会把同时进行的音源解析拖到超时，表现为「刚换的歌直接失败」）
   const limiter = new Transform({
@@ -4853,7 +5449,7 @@ async function downloadIntoAudioCache({ key, url, headers, meta, signal, onProgr
       written += chunk.length;
       if (capBytes > 0 && written > capBytes) { callback(new Error("文件超过缓存上限")); return; }
       try { onProgress?.(written, declared); } catch { /* 展示用，不该影响下载 */ }
-      const targetMs = (written / PREFETCH_BYTES_PER_SECOND) * 1000;
+      const targetMs = (written / bytesPerSecond) * 1000;
       const wait = targetMs - (Date.now() - startedAt);
       if (wait > 50) setTimeout(() => callback(null, chunk), wait);
       else callback(null, chunk);
@@ -4867,6 +5463,14 @@ async function downloadIntoAudioCache({ key, url, headers, meta, signal, onProgr
 async function runPrefetch() {
   // 换歌那一刻先让当前这首抢带宽：解析 + 首段缓冲都还没完成时不预取
   if (playback.current && playback.status === "loading") { schedulePrefetch(4_000); return; }
+  // 刚开播的头十几秒是当前曲缓冲最吃带宽的时候：它还是外网直链就先让路，
+  // 等播稳了再后台预取下一首（本地缓存曲不受影响）。
+  {
+    const playing = playback.current;
+    const fresh = playing && playback.status === "playing"
+      && Number(playback.startedAt) > 0 && Date.now() - Number(playback.startedAt) < 12_000;
+    if (fresh && !currentPlaybackIsLocal()) { schedulePrefetch(3_000); return; }
+  }
   const item = nextPrefetchItem();
   if (!item) {
     // 队列空了：如果正在下的正好是当前这首，让它下完（重播/回退时能直接用本地文件）
@@ -4986,7 +5590,7 @@ async function reserveAutoNext() {
       // 选的过程中用户点歌 / 换歌了，这一份作废
       if (!playback.current || db.prepare("SELECT id FROM queue LIMIT 1").get()) return null;
       if (songKey(playback.current) === picked.identity) return null;
-      reservedAutoNext = { item: picked.item, identity: picked.identity, at: Date.now() };
+      reservedAutoNext = { item: picked.item, identity: picked.identity, source: picked.source, at: Date.now() };
       autoPlayLog("next-reserved", {
         identity: picked.identity,
         title: picked.item.title || "",
@@ -5038,7 +5642,8 @@ async function handleLibraryApi(request, response, pathname, url) {
   const replaceMatch = pathname.match(/^\/api\/library\/(liked|fav-playlists|added-playlists)$/);
   if (method === "PUT" && replaceMatch) {
     if (!writer()) return true;
-    const body = await readJson(request, 2_000_000);
+    // 「导入的歌单」每条带着整张歌单的曲目（上限 1MB/条），整份替换的请求体要跟着放宽
+    const body = await readJson(request, replaceMatch[1] === "added-playlists" ? 16_000_000 : 2_000_000);
     const items = Array.isArray(body?.items) ? body.items : [];
     let snapshot;
     if (replaceMatch[1] === "liked") snapshot = library.replaceLiked(items);
@@ -5295,14 +5900,27 @@ async function routeApi(request, response, url) {
   //   匿名       → 脱敏（无 IP / 无聊天 / 无下载目录）
   if (request.method === "GET" && pathname === "/api/state") {
     const session = sessionFrom(request);
-    const privileged = isHost(request, url) || Boolean(session && !session.banned);
-    return json(response, 200, publicState({ privileged }));
+    const host = isHost(request, url);
+    const privileged = host || Boolean(session && !session.banned);
+    return json(response, 200, publicState({ privileged, manager: host }));
+  }
+  // 当前会话自己的公开成员 ID：老客户端本地只存了 token，升级后靠它把「是不是我点的歌」对上号。
+  if (request.method === "GET" && pathname === "/api/me") {
+    const session = sessionFrom(request);
+    if (!session) return json(response, 401, { error: "请先进入房间" });
+    const row = db.prepare("SELECT public_id FROM users WHERE client_id = ?").get(session.clientId);
+    return json(response, 200, { memberId: row?.public_id || "", nickname: session.nickname || "", role: session.role });
   }
   // 自定义寄语字体（房间级共用）：任何端都能拉，用来注入 @font-face
   // URL 带真实扩展名（/api/blessing-font/blessing-custom.woff2），前端按扩展名选 format
   if (request.method === "GET" && (pathname === "/api/blessing-font" || pathname.startsWith("/api/blessing-font/"))) {
     if (serveBlessingFont(response, pathname)) return;
     return json(response, 404, { error: "没有自定义寄语字体" });
+  }
+  // r79 · 自定义默认专辑封面（控制台上传）：歌曲没有封面时各端用它显示；URL 带真实扩展名
+  if (request.method === "GET" && (pathname === "/api/default-cover" || pathname.startsWith("/api/default-cover/"))) {
+    if (serveDefaultCover(response, pathname)) return;
+    return json(response, 404, { error: "没有自定义默认专辑封面" });
   }
   // 设置窗「关于」页与排障用：只给播放主机看（路径信息不该随便在局域网里发）。
   if (request.method === "GET" && pathname === "/api/info") {
@@ -5583,6 +6201,8 @@ async function routeApi(request, response, url) {
       });
       response.end(cover.buffer);
     } catch (error) {
+      // r79 · 歌曲实在没有可用封面 → 回控制台设置的自定义默认封面（没设置才 404）
+      if (sendDefaultCover(response)) return;
       json(response, 404, { error: error instanceof Error ? error.message : "封面获取失败" });
     }
     return;
@@ -5636,13 +6256,22 @@ async function routeApi(request, response, url) {
     const queryHost = url.searchParams.get("host") || "";
     const queryToken = url.searchParams.get("token") || "";
     let privileged = false;
-    if (queryHost && queryHost === hostToken) privileged = true;
-    else if (queryToken) {
-      // 已入房的普通用户也拿完整状态（手机端点歌页要显示成员 IP 与聊天记录）
+    let manager = false;
+    if (queryHost && queryHost === hostToken) {
+      privileged = true;
+      manager = true;
+    } else if (queryToken) {
+      // 已入房的普通用户也拿完整状态（手机端点歌页要显示成员 IP 与聊天记录）；
+      // 但只有管理员会话（以及上面的 hostToken）能看到原始 client_id。
       const s = sessionFromToken(queryToken);
-      if (s && !s.banned) privileged = true;
+      if (s && !s.banned) {
+        privileged = true;
+        manager = s.role === "admin";
+      }
     } else if (isHost(request, url)) {
-      privileged = true; // 带 header 的老客户端（admin.js 等）仍能拿到完整状态
+      // 带 header 的老客户端（admin.js 等）仍能拿到完整状态
+      privileged = true;
+      manager = true;
     }
 
     response.writeHead(200, {
@@ -5650,8 +6279,8 @@ async function routeApi(request, response, url) {
       "cache-control": "no-cache",
       connection: "keep-alive",
     });
-    response.write(`event: state\ndata: ${JSON.stringify(publicState({ privileged }))}\n\n`);
-    const client = { response, privileged };
+    response.write(`event: state\ndata: ${JSON.stringify(publicState({ privileged, manager }))}\n\n`);
+    const client = { response, privileged, manager };
     eventClients.add(client);
     const heartbeat = setInterval(() => {
       try { response.write(": ping\n\n"); } catch { clearInterval(heartbeat); eventClients.delete(client); }
@@ -5670,11 +6299,34 @@ async function routeApi(request, response, url) {
     if (!/^[a-f0-9-]{20,80}$/i.test(clientId)) {
       return json(response, 400, { error: "设备标识无效，请刷新页面后重试" });
     }
+    // 拉黑判定必须在设备冲突之前：否则被拉黑的设备在会话过期后先吃到 device-conflict，
+    // 客户端换个新 clientId 重试就能绕过拉黑
+    const banned = db.prepare("SELECT client_id FROM user_blacklist WHERE client_id = ?").get(clientId);
+    if (banned) return json(response, 403, { error: "该设备已被管理员拉黑" });
+    // 设备标识只认「本人」：一个 clientId 已经建过用户行时，必须带着属于它的会话令牌
+    // 才能再次入房/改昵称。否则任何人拿到别人的 clientId 就能重签会话顶替对方。
+    // 客户端遇到 device-conflict 会换一个新的随机 clientId 重试（旧设备记录原样保留）。
+    // 例外：旧会话过期（7 天没来）后 users 行还保留 30 天，原设备再回来要能认领自己的记录，
+    // 否则换新 clientId 重试会撞「昵称已被使用」，老用户永远回不了自己的身份。
+    // 仅当这个身份当前没有任何未过期会话、且请求昵称与原记录一致（或留空沿用原昵称）时才允许认领。
+    const existingUser = db.prepare("SELECT client_id, nickname FROM users WHERE client_id = ?").get(clientId);
+    let reclaiming = false;
+    if (existingUser) {
+      const proof = sessionFrom(request);
+      if (!proof || proof.clientId !== clientId) {
+        const activeSession = db.prepare("SELECT 1 AS ok FROM sessions WHERE client_id = ? AND last_seen >= ?").get(clientId, Date.now() - SESSION_TTL_MS);
+        const sameNickname = !requestedNickname || requestedNickname.toLowerCase() === String(existingUser.nickname || "").toLowerCase();
+        if (activeSession || !sameNickname) {
+          return json(response, 409, { error: "这台设备已有加入记录，请刷新页面后重试", code: "device-conflict" });
+        }
+        reclaiming = true;
+      }
+    }
     if (requestedNickname && !/^[\p{L}\p{N}_\-\s]{1,16}$/u.test(requestedNickname)) {
       return json(response, 400, { error: "昵称需要 1–16 个文字、数字或空格" });
     }
     const ip = clientIp(request) || "未知IP";
-    let nickname = requestedNickname || ip;
+    let nickname = requestedNickname || (reclaiming && existingUser.nickname ? String(existingUser.nickname) : ip);
     if (!requestedNickname) {
       let suffix = 2;
       while (db.prepare("SELECT client_id FROM users WHERE lower(nickname) = lower(?) AND client_id <> ?").get(nickname, clientId)) {
@@ -5682,20 +6334,19 @@ async function routeApi(request, response, url) {
         suffix += 1;
       }
     }
-    const banned = db.prepare("SELECT client_id FROM user_blacklist WHERE client_id = ?").get(clientId);
-    if (banned) return json(response, 403, { error: "该设备已被管理员拉黑" });
     const sameName = db.prepare("SELECT client_id FROM users WHERE lower(nickname) = lower(?) AND client_id <> ?").get(nickname, clientId);
     if (sameName) return json(response, 409, { error: "昵称已被使用，请换一个" });
     const now = Date.now();
     try {
       db.prepare(`
-        INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip) VALUES (?, ?, 0, ?, ?, ?)
+        INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip, public_id) VALUES (?, ?, 0, ?, ?, ?, ?)
         ON CONFLICT(client_id) DO UPDATE SET nickname=excluded.nickname, last_seen=excluded.last_seen, ip=excluded.ip
-      `).run(clientId, nickname, now, now, ip);
+      `).run(clientId, nickname, now, now, ip, newPublicId());
     } catch { return json(response, 409, { error: "昵称已被使用，请换一个" }); }
     const token = createSession(clientId, "user");
+    const memberId = db.prepare("SELECT public_id FROM users WHERE client_id = ?").get(clientId)?.public_id || "";
     broadcast();
-    return json(response, 201, { token, nickname, role: "user" });
+    return json(response, 201, { token, nickname, role: "user", memberId });
   }
 
   if (request.method === "POST" && pathname === "/api/admin/login") {
@@ -5735,15 +6386,16 @@ async function routeApi(request, response, url) {
     const now = Date.now();
     db.prepare("DELETE FROM users WHERE nickname = '管理员' AND client_id <> ?").run(clientId);
     db.prepare(`
-      INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip) VALUES (?, '管理员', 0, ?, ?, ?)
+      INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip, public_id) VALUES (?, '管理员', 0, ?, ?, ?, ?)
       ON CONFLICT(client_id) DO UPDATE SET nickname='管理员', banned=0, last_seen=excluded.last_seen, ip=excluded.ip
-    `).run(clientId, now, now, clientIp(request));
+    `).run(clientId, now, now, clientIp(request), newPublicId());
     const token = createSession(clientId, "admin");
+    const memberId = db.prepare("SELECT public_id FROM users WHERE client_id = ?").get(clientId)?.public_id || "";
     // mustChangePassword：仍是出厂默认口令（admin/admin）。前端据此强制弹「改口令」，
     // 不改就不让进管理功能——默认口令在局域网/公网都是最容易被扫到的入口。
     const mustChangePassword = passwordDigest("admin", account.password_salt) === account.password_hash;
     if (mustChangePassword) autoPlayLog("admin-login-default-password", { ip: clientIp(request) || "unknown" });
-    return json(response, 200, { token, nickname: "管理员", role: "admin", host: true, mustChangePassword });
+    return json(response, 200, { token, nickname: "管理员", role: "admin", host: true, mustChangePassword, memberId });
   }
 
   if (request.method === "POST" && pathname === "/api/host/session") {
@@ -5753,22 +6405,23 @@ async function routeApi(request, response, url) {
     const now = Date.now();
     db.prepare("DELETE FROM users WHERE nickname = '播放主机' AND client_id <> ?").run(clientId);
     db.prepare(`
-      INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip) VALUES (?, '播放主机', 0, ?, ?, ?)
+      INSERT INTO users (client_id, nickname, banned, created_at, last_seen, ip, public_id) VALUES (?, '播放主机', 0, ?, ?, ?, ?)
       ON CONFLICT(client_id) DO UPDATE SET nickname='播放主机', banned=0, last_seen=excluded.last_seen, ip=excluded.ip
-    `).run(clientId, now, now, clientIp(request));
+    `).run(clientId, now, now, clientIp(request), newPublicId());
     const token = createSession(clientId, "user");
-    return json(response, 200, { host: true, token, nickname: "播放主机", role: "user", roomName: setting("room_name", "一起听 · 局域网点歌房") });
+    const memberId = db.prepare("SELECT public_id FROM users WHERE client_id = ?").get(clientId)?.public_id || "";
+    return json(response, 200, { host: true, token, nickname: "播放主机", role: "user", roomName: setting("room_name", "一起听 · 局域网点歌房"), memberId });
   }
 
 
   if (request.method === "GET" && pathname === "/api/host/source") {
     if (!isHost(request, url)) return json(response, 403, { error: "仅播放主机可以读取音源" });
     const code = setting("source_script", "");
-    return json(response, 200, {
-      revision: Number(setting("source_revision", "0")) || 0,
-      name: setting("source_name", ""),
-      code,
-    });
+    const revision = Number(setting("source_revision", "0")) || 0;
+    const name = setting("source_name", "");
+    // 一首音源都没导入时返回 404（以前回 200 + 空 code，前端据此误以为「已有音源」）
+    if (!code) return json(response, 404, { error: "还没有导入音源", code: "no-source", revision, name });
+    return json(response, 200, { revision, name, code });
   }
 
   if (request.method === "POST" && pathname === "/api/music-url") {
@@ -5874,7 +6527,7 @@ async function routeApi(request, response, url) {
   if (request.method === "POST" && pathname === "/api/lyrics") {
     const body = await readJson(request);
     try {
-      // forceSearch：「找一下歌词」按钮——绕过空结果缓存，本源抓不到就去别的音源搜词
+      // forceSearch：绕过空结果缓存再抓一遍本源（r79 起不再自动跨源借词，见 /api/lyrics/search）
       const result = await lyricsFor(body.item, { forceSearch: Boolean(body.forceSearch) });
       return json(response, 200, {
         lyric: result.lyric,
@@ -5883,18 +6536,41 @@ async function routeApi(request, response, url) {
         ytlrc: result.ytlrc || "",
         translationEnabled: lyricsConfig().translationEnabled,
         source: body.item?.sourceKey || "",
+        // r79 · 当前用的是不是自定义歌词（上传的 / 搜索结果里挑的）：前端据此显示「删除歌词」
+        custom: Boolean(result.custom),
+        customKind: result.customKind || "",
+        customOrigin: result.customOrigin || "",
+        customUploader: result.customUploader || "",
+        customUpdatedAt: result.customUpdatedAt || 0,
       });
     } catch (error) {
       return json(response, 200, { lyric: "", tlyric: "", yrc: "", ytlrc: "", error: error instanceof Error ? error.message : "歌词获取失败" });
     }
   }
 
+  // r79 · 「找一下歌词」：列出各平台的候选歌词（含预览），由用户点选后才用。
+  // 返回的 lyric/tlyric/yrc/ytlrc 可以直接回传给 POST /api/lyrics/custom（kind:"search"）保存。
+  if (request.method === "POST" && pathname === "/api/lyrics/search") {
+    const body = await readJson(request);
+    const item = body.item;
+    if (!item || item.type !== "music" || !String(item.title || "").trim()) {
+      return json(response, 400, { error: "缺少歌曲信息" });
+    }
+    try {
+      const found = await searchLyricCandidates(item);
+      return json(response, 200, { ok: true, query: found.query, results: found.results });
+    } catch (error) {
+      return json(response, 502, { error: error instanceof Error ? error.message : "歌词搜索失败" });
+    }
+  }
+
   // v31 · 自定义歌词上传：标准 LRC（[mm:ss.xx] 歌词），按歌存库，所有端都吃到。
   // 校验只认「至少带一条时间轴」——纯文本没法跟播放进度对齐，直接拒掉。
+  // r79 · 也接收从搜索结果里挑的那份（kind:"search" + origin 来源说明 + 译文/逐字轨）。
   if (request.method === "POST" && pathname === "/api/lyrics/custom") {
     const session = requireUser(request, response);
     if (!session) return;
-    const body = await readJson(request, 400_000);
+    const body = await readJson(request, 2_000_000);
     const item = body.item;
     const text = String(body.lyric || "");
     if (!item || item.type !== "music") return json(response, 400, { error: "缺少歌曲信息" });
@@ -5903,12 +6579,29 @@ async function routeApi(request, response, url) {
     if (!/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(text)) {
       return json(response, 400, { error: "没识别到时间轴，请上传标准 LRC 格式（[mm:ss.xx] 歌词）" });
     }
+    const tlyric = String(body.tlyric || "");
+    const yrc = String(body.yrc || "");
+    const ytlrc = String(body.ytlrc || "");
+    if (tlyric.length > 300_000 || yrc.length > 600_000 || ytlrc.length > 600_000) {
+      return json(response, 413, { error: "歌词文件太大了" });
+    }
+    const kind = body.kind === "search" ? "search" : "upload";
+    const origin = String(body.origin || "").trim().replace(/\s+/g, " ").slice(0, 200);
+    const uploader = session.nickname || "用户";
+    const updatedAt = Date.now();
     const key = songKey(item);
-    db.prepare("INSERT INTO custom_lyrics (song_key, lyric, uploader, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(song_key) DO UPDATE SET lyric = excluded.lyric, uploader = excluded.uploader, updated_at = excluded.updated_at")
-      .run(key, text, session.nickname || "用户", Date.now());
+    db.prepare("INSERT INTO custom_lyrics (song_key, lyric, tlyric, yrc, ytlrc, uploader, kind, origin, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(song_key) DO UPDATE SET lyric = excluded.lyric, tlyric = excluded.tlyric, yrc = excluded.yrc, ytlrc = excluded.ytlrc, uploader = excluded.uploader, kind = excluded.kind, origin = excluded.origin, updated_at = excluded.updated_at")
+      .run(key, text, tlyric, yrc, ytlrc, uploader, kind, origin, updatedAt);
     lyricsCache.delete(key);
     broadcast();
-    return json(response, 200, { ok: true, custom: true });
+    return json(response, 200, {
+      ok: true,
+      custom: true,
+      customKind: kind,
+      customOrigin: origin,
+      customUploader: uploader,
+      customUpdatedAt: updatedAt,
+    });
   }
 
   if (request.method === "DELETE" && pathname === "/api/lyrics/custom") {
@@ -5954,15 +6647,28 @@ async function routeApi(request, response, url) {
     const body = await readJson(request, 5_000_000);
     const items = Array.isArray(body.items) ? body.items.slice(0, 200) : [];
     if (!items.length) return json(response, 400, { error: "歌单中没有可点播的歌曲" });
+    // 批量入队以前完全绕过「每人上限」：一次塞 200 首就能把整个队列占满。
+    // 管理员/播放主机依旧不限；普通用户从当前已排队数开始算，到上限后剩余条目记 skipped。
+    const privileged = session.role === "admin" || isHost(request, url);
+    const limit = privileged ? 0 : queuePerUserLimit();
+    let pending = privileged ? 0 : pendingQueueCount(session.clientId);
     let added = 0;
     let skipped = 0;
-    const insert = db.prepare("INSERT INTO queue (song_key, item_json, requester_id, requester_name, pinned, priority, sort_index, created_at) VALUES (?, ?, ?, ?, 0, 0, (SELECT COALESCE(MAX(sort_index), 0) + 1 FROM queue), ?)");
+    let limitHit = false;
+    const bulkNote = sanitizeQueueNote(body.note);
+    const insert = db.prepare("INSERT INTO queue (song_key, item_json, requester_id, requester_name, pinned, priority, sort_index, created_at, note) VALUES (?, ?, ?, ?, 0, 0, (SELECT COALESCE(MAX(sort_index), 0) + 1 FROM queue), ?, ?)");
     // 批量点歌同样去重：已有队列里的、正在播的、本批次内重复的都算 skipped
     const batchKeys = new Set(db.prepare("SELECT song_key FROM queue").all().map((row) => row.song_key));
     if (playback.current) batchKeys.add(songKey(playback.current));
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const rawItem of items) {
+      for (let index = 0; index < items.length; index += 1) {
+        if (limit > 0 && pending >= limit) {
+          limitHit = true;
+          skipped += items.length - index;
+          break;
+        }
+        const rawItem = items[index];
         let item;
         try { item = sanitizeQueueItem(rawItem); } catch {
           skipped += 1;
@@ -5982,18 +6688,30 @@ async function routeApi(request, response, url) {
           continue;
         }
         batchKeys.add(key);
-        insert.run(key, JSON.stringify(item), session.clientId, session.nickname || "用户", Date.now() + added);
+        insert.run(key, JSON.stringify(item), session.clientId, session.nickname || "用户", Date.now() + added, bulkNote);
         added += 1;
+        pending += 1;
       }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
+    if (!added && limitHit) {
+      return json(response, 429, {
+        error: `你已经有 ${pending} 首在排队了，等播完几首再点`,
+        code: "queue-limit",
+        pending,
+        limit,
+        added,
+        skipped,
+        limitHit,
+      });
+    }
     if (!added) return json(response, 400, { error: "歌单歌曲均无效、重复或已被拉黑" });
     if (!playback.current) advancePlayback();
     else { broadcast(); schedulePrefetch(0); }
-    return json(response, 201, { ok: true, added, skipped });
+    return json(response, 201, { ok: true, added, skipped, limitHit });
   }
 
   if (request.method === "POST" && pathname === "/api/queue") {
@@ -6008,7 +6726,7 @@ async function routeApi(request, response, url) {
     if (!item) return json(response, 400, { error: "内容信息不完整" });
     // 管理员和播放主机不受每人上限限制 —— 他们要能救场
     const privileged = session.role === "admin" || isHost(request, url);
-    const pushed = pushQueueItem({ session, item, playNext: body.position === "next", privileged });
+    const pushed = pushQueueItem({ session, item, playNext: body.position === "next", privileged, note: body.note });
     if (!pushed.ok) return json(response, pushed.status, pushed);
     if (!playback.current) advancePlayback();
     else { broadcast(); schedulePrefetch(0); }
@@ -6044,7 +6762,24 @@ async function routeApi(request, response, url) {
       return json(response, 500, { error: `调整顺序失败：${error instanceof Error ? error.message : String(error)}` });
     }
     broadcast();
-    return json(response, 200, { ok: true, state: publicState({ privileged: true }) });
+    const manager = isHost(request, url) || session.role === "admin";
+    return json(response, 200, { ok: true, state: publicState({ privileged: true, manager }) });
+  }
+
+  if (request.method === "DELETE" && pathname === "/api/queue") {
+    // 一键清空队列：只删等待播放的队列行，正在播放的这首不动。
+    // 和「移除单曲」的权限保持一致：只有管理员（或管理员开放了普通用户管理权限）和播放主机能清。
+    const session = requireUser(request, response);
+    if (!session) return;
+    if (!isHost(request, url) && !canUseAdmin(session)) {
+      return json(response, 403, { error: "只有管理员或播放主机可以清空队列" });
+    }
+    const result = db.prepare("DELETE FROM queue").run();
+    const cleared = Number(result.changes) || 0;
+    broadcast();
+    schedulePrefetch(0);
+    const manager = isHost(request, url) || session.role === "admin";
+    return json(response, 200, { ok: true, cleared, state: publicState({ privileged: true, manager }) });
   }
 
   if (request.method === "DELETE" && pathname.startsWith("/api/queue/")) {
@@ -6067,7 +6802,8 @@ async function routeApi(request, response, url) {
     // v11：删完立刻把最新整份状态回给请求方（不依赖 SSE 是否连着），
     // 前端拿这份 state 直接 renderState，歌曲就会从浮层消失，不再「一直在显示」。
     broadcast();
-    return json(response, 200, { ok: true, state: publicState({ privileged: true }) });
+    const manager = isHost(request, url) || session.role === "admin";
+    return json(response, 200, { ok: true, state: publicState({ privileged: true, manager }) });
   }
 
   if (request.method === "POST" && pathname === "/api/playback/skip") {
@@ -6083,6 +6819,9 @@ async function routeApi(request, response, url) {
   if (request.method === "POST" && pathname === "/api/playback/mode") {
     const session = requireUser(request, response);
     if (!session) return;
+    if (!isHost(request, url) && !canUseAdmin(session) && setting("allow_play_mode", "1") !== "1") {
+      return json(response, 403, { error: "管理员已关闭普通用户切换播放模式" });
+    }
     if (!isHost(request, url) && !canUseAdmin(session) && setting("allow_skip", "1") !== "1") {
       return json(response, 403, { error: "管理员已禁止普通用户修改播放模式" });
     }
@@ -6309,21 +7048,28 @@ async function routeApi(request, response, url) {
   if (request.method === "POST" && pathname === "/api/playback/status") {
     if (!isHost(request, url)) return json(response, 403, { error: "仅播放主机可更新播放状态" });
     const body = await readJson(request);
+    const now = Date.now();
+    const prevPlayback = playback;
+    const prevSeekId = prevPlayback.seekSeed?.id || "";
     playback = {
       ...playback,
       status: ["playing", "paused", "loading", "error"].includes(body.status) ? body.status : playback.status,
       startedAt: Number.isFinite(Number(body.startedAt)) ? Math.max(0, Number(body.startedAt)) : playback.startedAt,
       position: Math.max(0, Number(body.position) || 0),
       duration: Number.isFinite(Number(body.duration)) ? Math.max(0, Number(body.duration)) : playback.duration,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     // seekSeed 是「请主机跳到这个位置」的一次性指令。主机照做后会在 status 里带上
     // seekEcho（就是 seed 的 id），靠它精确撤销 —— 不能用「位置接近」来判断：
     // 拖 1 秒内的位置时，主机还没跳完，位置本来就接近，会被误判成已执行。
     // 10 秒还没回执（主机离线、卡住）也撤掉，免得到处都是陈年指令。
+    let seekCleared = false;
     if (playback.seekSeed) {
-      const echoed = body.seekEcho && body.seekEcho === playback.seekSeed.id;
-      if (echoed || Date.now() - playback.seekSeed.at > 10_000) delete playback.seekSeed;
+      const echoed = body.seekEcho && body.seekEcho === prevSeekId;
+      if (echoed || now - playback.seekSeed.at > 10_000) {
+        delete playback.seekSeed;
+        seekCleared = true;
+      }
     }
     if (playback.status === "playing") recordPlaybackHistory(playback.current);
     // 随机热门：快播完了就提前把下一首选好并预取，到点直接切（这段是异步的，不挡回报）
@@ -6334,7 +7080,28 @@ async function routeApi(request, response, url) {
         if (!db.prepare("SELECT id FROM queue LIMIT 1").get()) void reserveAutoNext();
       }
     }
-    broadcast();
+    // 播放主机每 5 秒一次的心跳里，位置和 startedAt 只是跟着走，状态本身没变。
+    // 以前每收到一次 status 就 broadcast()：三套身份各序列化一遍 publicState（十几条
+    // SQLite 查询 + 队列/成员/聊天全量 JSON），所有 SSE 客户端（含主机自己）每秒
+    // 解析并重绘一次 —— 这是播放时界面和歌词发顿的主要来源之一。
+    // 现在只在真正可见的变化时广播；纯心跳最多每 3.5 秒兜底广播一次，
+    // 让只读端（TV / 手机 / 桌面歌词）仍能拿到新的对时锚点。
+    const statusChanged = playback.status !== prevPlayback.status;
+    const durationChanged = Math.abs((Number(playback.duration) || 0) - (Number(prevPlayback.duration) || 0)) > 0.25;
+    const echoedSeek = Boolean(body.seekEcho && body.seekEcho === prevSeekId);
+    // 主机在本地直接拖了进度 / 重播同一首（没走 /api/playback/seek）时，位置会明显偏离原时间线
+    const expectedPosition = prevPlayback.status === "playing" && prevPlayback.startedAt
+      ? (Number(prevPlayback.position) || 0) + Math.max(0, now - (Number(prevPlayback.updatedAt) || now)) / 1000
+      : null;
+    const jumped = expectedPosition !== null && playback.status === "playing"
+      && Math.abs((Number(playback.position) || 0) - expectedPosition) > 2.5;
+    const pausedPositionChanged = playback.status === "paused" && prevPlayback.status === "paused"
+      && Math.abs((Number(playback.position) || 0) - (Number(prevPlayback.position) || 0)) > 1;
+    const heartbeatDue = now - lastPlaybackBroadcastAt >= 3500;
+    if (statusChanged || durationChanged || echoedSeek || seekCleared || jumped || pausedPositionChanged || heartbeatDue) {
+      lastPlaybackBroadcastAt = now;
+      broadcast();
+    }
     return json(response, 200, { ok: true });
   }
 
@@ -6470,7 +7237,7 @@ async function routeApi(request, response, url) {
       db.prepare("DELETE FROM ai_blessings WHERE song_key = ?").run(songKey(item));
       blessing = null;
       const ok = await generateBlessingFor(item, { force: true });
-      return json(response, 200, { ok, state: publicState({ privileged: true }) });
+      return json(response, 200, { ok, state: publicState({ privileged: true, manager: true }) });
     }
 
     // 自定义寄语字体：上传覆盖式（房间级共用，持久化）；删除则恢复默认字体
@@ -6496,11 +7263,36 @@ async function routeApi(request, response, url) {
       return json(response, 200, { ok: true });
     }
 
+    // r79 · 自定义默认专辑封面：上传覆盖（PNG/JPG/WebP/GIF ≤10MB，魔数校验）；删除恢复内置默认封面
+    if (request.method === "POST" && pathname === "/api/admin/default-cover") {
+      if (admin.role !== "admin") return json(response, 403, { error: "需要管理员权限" });
+      try {
+        const info = await saveDefaultCover(request);
+        broadcast();
+        return json(response, 200, { ok: true, defaultCoverUrl: info?.url || "" });
+      } catch (error) {
+        return json(response, 400, { error: error instanceof Error ? error.message : "默认封面上传失败" });
+      }
+    }
+    if (request.method === "DELETE" && pathname === "/api/admin/default-cover") {
+      if (admin.role !== "admin") return json(response, 403, { error: "需要管理员权限" });
+      try {
+        for (const name of fs.readdirSync(defaultCoverDir)) {
+          if (/^default-cover\.(png|jpe?g|webp|gif)$/i.test(name)) fs.unlinkSync(path.join(defaultCoverDir, name));
+        }
+      } catch {}
+      broadcast();
+      return json(response, 200, { ok: true, defaultCoverUrl: "" });
+    }
+
     if (request.method === "GET" && pathname === "/api/admin/state") {
       const users = db.prepare("SELECT client_id AS clientId, nickname, created_at AS createdAt FROM user_blacklist ORDER BY created_at DESC").all();
       const songs = db.prepare("SELECT song_key AS songKey, item_json AS itemJson, created_at AS createdAt FROM song_blacklist ORDER BY created_at DESC").all()
         .map((item) => ({ songKey: item.songKey, item: JSON.parse(item.itemJson), createdAt: item.createdAt }));
+      const neteaseCookie = setting("netease_cookie", "");
       return json(response, 200, {
+        // 当前登录角色：普通用户管理员（allowUserAdmin）拿不到真·管理员专属的敏感配置
+        role: admin.role,
         users,
         songs,
         sourceName: setting("source_name", ""),
@@ -6508,13 +7300,19 @@ async function routeApi(request, response, url) {
         sourceRuntimeError: lanSourceRuntimeError || "",
         allowUserAdmin: allowUserAdminEnabled(),
         autoPlay: autoPlayConfig(),
+        autoPlayPlaylists: library.snapshot().lists.map((list) => ({ id: list.id, name: list.name, count: list.songs.length })),
+        autoPlayLikedCount: Number(db.prepare("SELECT COUNT(*) AS n FROM library_liked").get().n) || 0,
         autoPlayDefaults: {
           excludeKeywords: DEFAULT_AUTO_PLAY_EXCLUDE_KEYWORDS,
           noisyKeywords: DEFAULT_AUTO_PLAY_NOISY_KEYWORDS,
         },
-        neteaseCookie: setting("netease_cookie", ""),
+        // 网易 MUSIC_U 是账号凭据：只有真·管理员能看到原文；普通用户管理员只知道「配没配」
+        neteaseCookie: admin.role === "admin" ? neteaseCookie : "",
+        neteaseConfigured: Boolean(String(neteaseCookie).trim()),
         allowRepeatOne: setting("allow_repeat_one", "1") === "1",
         allowSeek: setting("allow_seek", "0") === "1",
+        allowRemoteVolume: setting("allow_remote_volume", "1") === "1",
+        allowPlayMode: setting("allow_play_mode", "1") === "1",
         banEnqueue: setting("allow_enqueue", "1") !== "1",
         queuePerUserLimit: queuePerUserLimit(),
         repeatOne: setting("repeat_one", "0") === "1",
@@ -6524,6 +7322,9 @@ async function routeApi(request, response, url) {
         playbackQualityCodes: PLAYBACK_QUALITY_CODES,
         downloadEnabled: setting("download_enabled", "1") === "1",
         downloadDir: downloadDir(),
+        // r79 · 控制台「默认专辑封面」卡片回填预览用（空串 = 未设置，用内置默认封面）
+        defaultCoverUrl: defaultCoverInfo()?.url || "",
+        defaultCoverSize: defaultCoverInfo()?.size || 0,
         scheduledShutdownAt: scheduledShutdownAt(),
         chart: chartStatus(),
         recentHistoryCount: Number(db.prepare("SELECT COUNT(*) AS count FROM playback_history").get().count) || 0,
@@ -6742,6 +7543,9 @@ async function routeApi(request, response, url) {
         if (!body.allowRepeatOne) setSetting("repeat_one", "0");
       }
       if (typeof body.allowSeek === "boolean") setSetting("allow_seek", body.allowSeek ? "1" : "0");
+      // 两个以前只有读取、没有写入的权限开关：不填就一直默认放行，管理员关不掉
+      if (typeof body.allowRemoteVolume === "boolean") setSetting("allow_remote_volume", body.allowRemoteVolume ? "1" : "0");
+      if (typeof body.allowPlayMode === "boolean") setSetting("allow_play_mode", body.allowPlayMode ? "1" : "0");
       // 「禁止点歌」：true = 只有管理员和播放主机能点（默认 false）
       if (typeof body.banEnqueue === "boolean") setSetting("allow_enqueue", body.banEnqueue ? "0" : "1");
       // 每人排队上限：0 = 不限。只在「允许点歌」时有意义。
@@ -6760,6 +7564,16 @@ async function routeApi(request, response, url) {
         setSetting("repeat_one", body.repeatOne ? "1" : "0");
       }
       if (typeof body.autoPlayEnabled === "boolean") setSetting("auto_play_enabled", body.autoPlayEnabled ? "1" : "0");
+      // 自动播放来源：热门榜单 / 红心歌曲 / 指定自建歌单（list:<id>，必须存在）
+      if (typeof body.autoPlaySource === "string") {
+        const source = normalizeAutoPlaySource(body.autoPlaySource);
+        if (source.startsWith("list:")) {
+          const exists = db.prepare("SELECT id FROM user_lists WHERE id = ?").get(source.slice(5));
+          if (!exists) return json(response, 400, { error: "选中的自建歌单不存在，可能已被删除" });
+        }
+        setSetting("auto_play_source", source);
+        reservedAutoNext = null;
+      }
       // 音质档位：六档白名单，传别的值一律当「超清母带」
       if (body.playbackQuality != null) setSetting("playback_quality", normalizePlaybackQuality(body.playbackQuality));
       // 歌曲下载：下载目录与总开关
@@ -6783,8 +7597,16 @@ async function routeApi(request, response, url) {
       if (typeof body.lyricsEffectsEnabled === "boolean") setSetting("lyrics_effects_enabled", body.lyricsEffectsEnabled ? "1" : "0");
       if (typeof body.lyricsBgUrl === "string") setSetting("lyrics_bg_url", body.lyricsBgUrl.trim().slice(0, 500));
       if (body.lyricsBgOpacity != null) setSetting("lyrics_bg_opacity", String(boundedInteger(body.lyricsBgOpacity, 90, 0, 100)));
-      // 网易 Cookie（MUSIC_U）：换 cookie 后逐字轨可用性会变，歌词缓存整体失效
-      if (typeof body.neteaseCookie === "string") {
+      // r72 · 沉浸歌词外观：字体 / 字号；r73/r74 · 歌词模糊效果开关
+      if (typeof body.lyricsImmersiveNextBlur === "boolean") {
+        setSetting("lyrics_immersive_next_blur", body.lyricsImmersiveNextBlur ? "1" : "0");
+      }
+      if (typeof body.lyricsImmersiveFont === "string" && LYRICS_IMMERSIVE_FONTS.includes(body.lyricsImmersiveFont)) {
+        setSetting("lyrics_immersive_font", body.lyricsImmersiveFont);
+      }
+      if (body.lyricsImmersiveScale != null) setSetting("lyrics_immersive_scale", String(boundedInteger(body.lyricsImmersiveScale, 100, 60, 160)));
+      // 网易 Cookie（MUSIC_U）：与 API Key 一样属真·管理员专属，普通用户管理员不能写
+      if (typeof body.neteaseCookie === "string" && admin.role === "admin") {
         setSetting("netease_cookie", body.neteaseCookie.trim().slice(0, 1000));
         lyricsCache.clear();
       }
@@ -6860,7 +7682,7 @@ async function routeApi(request, response, url) {
       }
       // 音频缓存上限（MB，0 = 关闭预取）：改完立刻按新上限生效
       if (body.audioCacheMb != null) {
-        setSetting("audio_cache_mb", String(boundedInteger(body.audioCacheMb, 512, 0, 8192)));
+        setSetting("audio_cache_mb", String(boundedInteger(body.audioCacheMb, AUDIO_CACHE_DEFAULT_MB, 0, AUDIO_CACHE_MAX_MB)));
         applyAudioCacheCap();
         if (audioCache.capBytes <= 0) abortPrefetch();
         else schedulePrefetch(0);
@@ -6919,6 +7741,9 @@ async function routeApi(request, response, url) {
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  // r70：AMLL 引擎以 ES module（.mjs）动态 import，必须带 JS MIME，否则浏览器按规范拒绝加载
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
@@ -7049,11 +7874,14 @@ server.listen(port, bindHost, () => {
     execFile("cmd.exe", ["/c", "start", "", localUrl], { windowsHide: true });
   }
   if (autoPlayRuntimeEnabled()) {
-    setTimeout(() => void startPopularIfIdle(), 2500);
+    // 启动瞬间先让窗口加载/首屏状态请求跑完，再考虑随机热门
+    setTimeout(() => void startPopularIfIdle(), 4500);
   }
   // 首页「热门歌单」是独立于随机播放的功能：即使没开随机播热门，也要把榜单缓存拉起来，
   // 否则影院版首页只剩品牌占位卡，看着空荡荡。缓存还新鲜就不重复抓。
-  {
+  // 抓 48 个榜会同时开几十条外网连接、吃掉启动时的 CPU/带宽：延后 6 秒再预热，
+  // 让首屏和用户第一首点歌先走（榜单页真要等不及也会由 ensureChartPool 自己触发）。
+  setTimeout(() => {
     const intervalMs = autoPlayConfig().chartRefreshIntervalMinutes * 60_000;
     const age = chartSnapshot.fetchedAt ? Date.now() - chartSnapshot.fetchedAt : Infinity;
     // v15：缓存可能是升级前那十个榜抓的，新加的榜还没数据 → 缺榜就立刻重抓一次
@@ -7062,9 +7890,9 @@ server.listen(port, bindHost, () => {
     if (process.env.YIQI_DISABLE_AUTO_POPULAR !== "1" && (age >= intervalMs || missing)) {
       void refreshChartPool(missing ? "chart-list-expanded" : "startup");
     }
-  }
-  // 重启后队列里可能还有歌：把队首预取回来
-  schedulePrefetch(1500);
+  }, 6000);
+  // 重启后队列里可能还有歌：把队首预取回来（同样让开首屏）
+  schedulePrefetch(2500);
 });
 
 // 定时器常驻无副作用：startPopularIfIdle 内部会先判断管理页的「随机播放热门」开关
@@ -7126,7 +7954,7 @@ process.on("unhandledRejection", (reason) => recordCrash("unhandledRejection", r
  * ============================================================ */
 function pruneSessionsAndGhostUsers() {
   try {
-    const sessionCutoff = Date.now() - 7 * 86400_000;
+    const sessionCutoff = Date.now() - SESSION_TTL_MS;
     const removedSessions = db.prepare("DELETE FROM sessions WHERE last_seen < ?").run(sessionCutoff);
     const userCutoff = Date.now() - 30 * 86400_000;
     const removedUsers = db.prepare(`

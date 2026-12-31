@@ -209,7 +209,12 @@
     renderPending();
     adminState = null;
     account = null;
+    state = null;
     clearInterval(adminRefreshTimer);
+    // 关掉管理态 SSE，回到匿名只读视图：重新拉匿名状态并订阅匿名事件
+    if (events) { try { events.close(); } catch { /* 已断开 */ } events = null; }
+    void loadPublicState();
+    connectEvents();
     if (!silent) toast("已退出登录");
     updateAuthUI();
     showLoginModal(silent ? "" : "已退出登录，重新登录后继续管理");
@@ -264,10 +269,15 @@
 
   /* ==================== 读数据 ==================== */
 
+  /** 带登录态读房间状态：登录后 /api/state 才会下发聊天记录、成员 IP、下载目录等管理信息 */
+  function fetchState() {
+    return fetch("/api/state", { headers: adminToken ? { authorization: `Bearer ${adminToken}` } : {} });
+  }
+
   /** 登录前也能看的部分：房间名、在线人数、正在播放、队列、成员、聊天 */
   async function loadPublicState() {
     try {
-      const response = await fetch("/api/state");
+      const response = await fetchState();
       if (!response.ok) throw new Error(`请求失败 (${response.status})`);
       state = await response.json();
       stateReceivedAt = Date.now();
@@ -285,12 +295,13 @@
   }
 
   async function loadAll() {
-    const [publicState, admin, accountInfo] = await Promise.all([
-      fetch("/api/state").then((r) => r.json()),
+    const [stateResponse, admin, accountInfo] = await Promise.all([
+      fetchState(),
       api("/api/admin/state"),
       api("/api/admin/account").catch(() => null),
     ]);
-    state = publicState;
+    if (!stateResponse.ok) throw new Error(`读取房间状态失败 (${stateResponse.status})`);
+    state = await stateResponse.json();
     stateReceivedAt = Date.now();
     adminState = admin;
     account = accountInfo;
@@ -315,13 +326,16 @@
     renderChartStatus();
     renderTodo();
     renderPlaybackSource();
+    renderAutoPlaySource();
     if (!hasPending()) renderWeightsFromState();
   }
 
   function connectEvents() {
     if (events) events.close();
     if (!("EventSource" in window)) return;
-    events = new EventSource("/api/events");
+    // EventSource 不能带 header：登录后把管理员令牌放 query，服务端才按管理员下发完整状态
+    const query = adminToken ? `?token=${encodeURIComponent(adminToken)}` : "";
+    events = new EventSource(`/api/events${query}`);
     events.addEventListener("state", (event) => {
       try { state = JSON.parse(event.data); } catch { return; }
       stateReceivedAt = Date.now();
@@ -369,16 +383,39 @@
     $("#peopleOnline").textContent = state.online ?? (state.members || []).length;
   }
 
+  const ADMIN_PLAY_MODES = { order: "顺序播放", repeat: "列表循环", "repeat-one": "单曲循环", shuffle: "随机播放" };
+  const ADMIN_PLAY_MODE_CYCLE = ["order", "repeat", "repeat-one", "shuffle"];
+
+  /** 下一种播放模式：单曲循环被管理员关掉时跳过它。 */
+  function nextPlayMode() {
+    const allowed = state?.allowRepeatOne === false
+      ? ADMIN_PLAY_MODE_CYCLE.filter((mode) => mode !== "repeat-one")
+      : ADMIN_PLAY_MODE_CYCLE;
+    const current = ADMIN_PLAY_MODES[state?.playMode] ? state.playMode : "order";
+    return allowed[(allowed.indexOf(current) + 1) % allowed.length];
+  }
+
   function renderLive() {
     if (!state) return;
     const current = state.playback?.current;
     const status = state.playback?.status || "idle";
     $("#onAir").textContent = status === "playing" ? "ON AIR" : (current ? "已暂停" : "待机");
 
+    // 远程播放控制按钮：没在放歌时重播/跳过/拉黑不可点；未登录时都不能点
+    const hasCurrent = Boolean(current);
+    for (const selector of ["#nowReplayBtn", "#nowSkipBtn", "#nowBanBtn"]) {
+      const button = $(selector);
+      if (button) button.disabled = !hasCurrent || !adminToken;
+    }
+    if ($("#nowModeBtn")) {
+      $("#nowModeBtn").textContent = `模式：${ADMIN_PLAY_MODES[state.playMode] || "顺序播放"}`;
+      $("#nowModeBtn").disabled = !adminToken;
+    }
+
     if (current) {
       $("#nowTitle").textContent = current.title || "未知曲目";
       $("#nowArtist").textContent = [current.artist, current.album].filter(Boolean).join(" · ") || "未知歌手";
-      $("#nowFrom").innerHTML = `来源 <b>${escapeHtml(current.sourceName || current.sourceKey || "—")}</b> · 点播 <b>${escapeHtml(current.requesterName || "系统")}</b>`;
+      $("#nowFrom").innerHTML = `来源 <b>${escapeHtml(current.sourceName || current.sourceKey || "—")}</b> · 点播 <b>${escapeHtml(current.requesterName || "系统")}</b>${current.note ? ` · 附言 <b>${escapeHtml(current.note)}</b>` : ""}`;
       $("#nowArt").textContent = "♪";
       if (current.coverUrl) {
         $("#nowArt").style.backgroundImage = `url("${current.coverUrl}")`;
@@ -762,6 +799,8 @@
     $("#setAllowSkip").checked = state?.allowSkip !== false;
     $("#setBanEnqueue").checked = Boolean(state?.allowEnqueue === false);
     $("#setAllowRepeatOne").checked = adminState?.allowRepeatOne !== false;
+    $("#setAllowRemoteVolume").checked = state?.allowRemoteVolume !== false;
+    $("#setAllowPlayMode").checked = state?.allowPlayMode !== false;
     $("#setAllowUserAdmin").checked = Boolean(adminState?.allowUserAdmin);
 
     $("#setExcludeDj").checked = ap.excludeDjInAutoPlay !== false;
@@ -779,7 +818,9 @@
       "#historyMax": ["historyMaxSize", ap.historyMaxSize ?? 200],
       "#repeatCooldown": ["repeatCooldownMinutes", ap.repeatCooldownMinutes ?? 120],
       "#lyricsBgOpacity": ["lyricsBgOpacity", state?.lyricsBgOpacity ?? 90],
-      "#setAudioCache": ["audioCacheMb", adminState?.audioCache?.mb ?? 512],
+      // r72 · 沉浸歌词外观（字号 %）；r73 · 不透明度换成模糊效果开关（见下 data-live-key）；r74 · 关 = 不模糊、清晰显示；r75 · 关 = 只有当前句亮白、其余暗一档
+      "#lyricsImmersiveScale": ["lyricsImmersiveScale", state?.lyricsImmersiveScale ?? 100],
+      "#setAudioCache": ["audioCacheMb", adminState?.audioCache?.mb ?? 10240],
     };
     for (const [selector, [key, value]] of Object.entries(numeric)) {
       const el = $(selector);
@@ -797,11 +838,51 @@
     $("#lyricsBgUrl").value = state?.lyricsBgUrl || "";
     baseline.lyricsBgUrl = $("#lyricsBgUrl").value;
 
+    const immFont = $("#lyricsImmersiveFont");
+    if (immFont) {
+      immFont.value = state?.lyricsImmersiveFont || "system";
+      baseline.lyricsImmersiveFont = immFont.value;
+    }
+    // r73/r74/r75 · 歌词模糊效果：默认开（只有明确 false 才不勾；关 = 不模糊，只有当前句亮白、其余暗一档）
+    const immNext = $("#setLyricsImmersiveNextBlur");
+    if (immNext) immNext.checked = state?.lyricsImmersiveNextBlur !== false;
+
     $("#setLyricsTrans").checked = state?.lyricsTranslationEnabled !== false;
     $("#setLyricsEffects").checked = state?.lyricsEffectsEnabled !== false;
+    // r79 · 自定义默认专辑封面卡片（预览 + 恢复内置按钮状态）
+    renderDefaultCover();
 
     fillWeights(readWeightsFromState());
+    renderAutoPlaySource();
     renderChartStatus();
+  }
+
+  /* 自动播放来源下拉：热门榜单 / 红心歌曲 / 各张自建歌单（列表来自 /api/admin/state） */
+  function renderAutoPlaySource() {
+    const select = $("#autoPlaySourceSelect");
+    if (!select || document.activeElement === select) return;
+    const ap = adminState?.autoPlay || {};
+    const current = String(ap.autoPlaySource || "hot");
+    const likedCount = Number(adminState?.autoPlayLikedCount) || 0;
+    const playlists = Array.isArray(adminState?.autoPlayPlaylists) ? adminState.autoPlayPlaylists : [];
+    const options = [
+      ["hot", "热门榜单随机（默认）"],
+      ["liked", `红心歌曲（${likedCount} 首）`],
+      ...playlists.map((list) => [`list:${list.id}`, `自建歌单：${list.name}（${Number(list.count) || 0} 首）`]),
+    ];
+    if (!options.some(([value]) => value === current)) options.push([current, "已失效的来源（将回退热门）"]);
+    select.innerHTML = options
+      .map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`)
+      .join("");
+    select.value = current;
+    const hint = $("#autoPlaySourceHint");
+    if (hint) {
+      hint.textContent = current === "liked"
+        ? "红心歌曲：从房间曲库的红心歌曲里挑，不走榜单接口"
+        : current.startsWith("list:")
+          ? "自建歌单：从这张歌单里挑；歌单为空时不会自动播放"
+          : "热门榜单：从热榜池里按平台权重、口味过滤与防重复规则挑选";
+    }
   }
 
   function renderChartStatus() {
@@ -873,7 +954,9 @@
 
   function renderNetease() {
     const cookie = adminState?.neteaseCookie || "";
-    const logged = Boolean(String(cookie).trim());
+    // 普通用户管理员（allowUserAdmin）拿不到 Cookie 原文，只看「配没配」的状态
+    const logged = Boolean(String(cookie).trim()) || Boolean(adminState?.neteaseConfigured);
+    const canEdit = adminState?.role === "admin";
     $("#neteaseMode").textContent = logged ? "已登录" : "未登录";
     const box = $("#neteaseAccount");
     box.classList.toggle("is-logged-in", logged);
@@ -886,13 +969,16 @@
       box.textContent = "未登录（扫码后网易来源开放逐字歌词）";
       $("#neteaseQrBtn").textContent = "扫码登录";
     }
-    $("#neteaseCookie").value = cookie;
+    $("#neteaseCookie").value = canEdit ? cookie : "";
+    $("#neteaseCookie").disabled = !canEdit;
+    $("#neteaseCookieSave").disabled = !canEdit;
+    $("#neteaseCookie").placeholder = !canEdit ? "仅管理员可查看或修改" : "MUSIC_U";
   }
 
   $("#neteaseCookieSave").addEventListener("click", async () => {
     const value = $("#neteaseCookie").value.trim();
     const ok = await saveSettings({ neteaseCookie: value }, value ? "已保存网易 Cookie" : "已清空网易 Cookie");
-    if (ok) { adminState.neteaseCookie = value; renderNetease(); }
+    if (ok) { adminState.neteaseCookie = value; adminState.neteaseConfigured = Boolean(value); renderNetease(); }
   });
 
   $("#acctSave").addEventListener("click", async () => {
@@ -990,6 +1076,7 @@
     try {
       await api("/api/admin/netease/account", { method: "DELETE" });
       adminState.neteaseCookie = "";
+      adminState.neteaseConfigured = false;
       renderNetease();
       toast("已退出网易云账号");
     } catch (error) {
@@ -1025,13 +1112,38 @@
       if (key === "allowSkip" && state) state.allowSkip = wanted;
       if (key === "repeatOne" && state) state.repeatOne = wanted;
       if (key === "allowRepeatOne" && adminState) adminState.allowRepeatOne = wanted;
+      if (key === "allowRemoteVolume" && state) state.allowRemoteVolume = wanted;
+      if (key === "allowPlayMode" && state) state.allowPlayMode = wanted;
       if (key === "allowSeek" && adminState) adminState.allowSeek = wanted;
       if (key === "lyricsTranslationEnabled" && state) state.lyricsTranslationEnabled = wanted;
       if (key === "lyricsEffectsEnabled" && state) state.lyricsEffectsEnabled = wanted;
+      if (key === "lyricsImmersiveNextBlur" && state) state.lyricsImmersiveNextBlur = wanted;
       renderTodo();
       renderTopStats();
     });
   });
+
+  // 自动播放来源：切歌来源后立即保存，失败回滚选项
+  const autoPlaySourceSelect = $("#autoPlaySourceSelect");
+  if (autoPlaySourceSelect) {
+    autoPlaySourceSelect.addEventListener("change", async () => {
+      const value = autoPlaySourceSelect.value;
+      const previous = adminState?.autoPlay?.autoPlaySource || "hot";
+      if (value === previous) return;
+      autoPlaySourceSelect.disabled = true;
+      const ok = await saveSettings(
+        { autoPlaySource: value },
+        value === "liked" ? "自动播放来源：红心歌曲" : value.startsWith("list:") ? "自动播放来源：自建歌单" : "自动播放来源：热门榜单",
+      );
+      autoPlaySourceSelect.disabled = false;
+      if (!ok) {
+        autoPlaySourceSelect.value = previous;
+        return;
+      }
+      if (adminState?.autoPlay) adminState.autoPlay.autoPlaySource = value;
+      renderAutoPlaySource();
+    });
+  }
 
   // 歌词行数：分段按钮即时生效
   $("#lyricsLinesSeg").addEventListener("click", async (event) => {
@@ -1256,6 +1368,10 @@
   }
 
   function formatValue(value, key) {
+    if (key === "lyricsImmersiveFont") {
+      const names = { system: "跟随界面", yahei: "微软雅黑", dengxian: "等线", simhei: "黑体", simsun: "宋体", kaiti: "楷体" };
+      return names[String(value)] || String(value || "空");
+    }
     if (key === "autoPlayExcludeKeywords" || key === "autoPlayNoisyKeywords") {
       const count = String(value || "").split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean).length;
       return `${count} 个关键词`;
@@ -1368,8 +1484,11 @@
       // 用服务端返回值校准（服务端会做区间钳制）
       const fresh = await api("/api/admin/state");
       adminState = fresh;
-      const publicState = await fetch("/api/state").then((r) => r.json());
-      state = publicState;
+      // 必须带登录态读：/api/state 对匿名请求只给公开成员 ID 和空聊天，
+      // 用它覆盖 state 会让管理员标记消失、成员「拉黑」带上无效 ID 而 404
+      const stateResponse = await fetchState();
+      if (!stateResponse.ok) throw new Error(`读取房间状态失败 (${stateResponse.status})`);
+      state = await stateResponse.json();
       stateReceivedAt = Date.now();
       pending.clear();
       $$(".row.changed").forEach((row) => row.classList.remove("changed"));
@@ -1563,6 +1682,55 @@
     }
   });
 
+  /* ==================== 远程播放控制（控制室 → 主机） ==================== */
+
+  $("#nowReplayBtn").addEventListener("click", async () => {
+    if (!adminToken) return toast("请先登录控制室", true);
+    const current = state?.playback?.current;
+    if (!current) return toast("当前没有正在播放的歌曲", true);
+    try {
+      await api("/api/playback/replay", { method: "POST", body: "{}" });
+      toast(`已让主机重播《${current.title || "当前歌曲"}》`);
+    } catch (error) { toast(error.message, true); }
+  });
+
+  $("#nowSkipBtn").addEventListener("click", async () => {
+    if (!adminToken) return toast("请先登录控制室", true);
+    if (!state?.playback?.current) return toast("当前没有正在播放的歌曲", true);
+    try {
+      await api("/api/playback/skip", { method: "POST", body: "{}" });
+      toast("已让主机切到下一首");
+    } catch (error) { toast(error.message, true); }
+  });
+
+  $("#nowModeBtn").addEventListener("click", async () => {
+    if (!adminToken) return toast("请先登录控制室", true);
+    const next = nextPlayMode();
+    try {
+      const data = await api("/api/playback/mode", { method: "POST", body: JSON.stringify({ mode: next }) });
+      if (state) state.playMode = data.playMode || next;
+      renderLive();
+      toast(`播放模式：${ADMIN_PLAY_MODES[state?.playMode] || next}`);
+    } catch (error) { toast(error.message, true); }
+  });
+
+  $("#nowBanBtn").addEventListener("click", async () => {
+    if (!adminToken) return toast("请先登录控制室", true);
+    const current = state?.playback?.current;
+    if (!current) return toast("当前没有正在播放的歌曲", true);
+    const ok = await askConfirm(
+      `拉黑《${current.title || "当前歌曲"}》？`,
+      "拉黑后会立即切到下一首，队列里这首歌也会被移除，之后不能再被点播。",
+      "拉黑并切歌",
+    );
+    if (!ok) return;
+    try {
+      await api("/api/admin/ban-song", { method: "POST", body: JSON.stringify({ item: current }) });
+      toast("已拉黑当前歌曲并切歌");
+      refreshAdminState().catch(() => {});
+    } catch (error) { toast(error.message, true); }
+  });
+
   /* ==================== 清空队列 / 聊天 ==================== */
 
   $("#clearQueueBtn").addEventListener("click", async () => {
@@ -1621,6 +1789,99 @@
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
     toast(`已导出 ${messages.length} 条聊天`);
+  });
+
+  /* ==================== r79 · 自定义默认专辑封面 ====================
+     控制台上传一张图，歌曲没有封面（或封面加载失败）时各端显示它。
+     POST /api/admin/default-cover（原始二进制 + x-file-name 头，服务端按魔数校验）；
+     DELETE 恢复内置默认封面。上传/删除后服务端 broadcast，/api/state.defaultCoverUrl 跟着变。 */
+
+  let defaultCoverBusy = false;
+
+  function defaultCoverUrl() {
+    return String(adminState?.defaultCoverUrl || state?.defaultCoverUrl || "");
+  }
+
+  function renderDefaultCover() {
+    const preview = $("#defaultCoverPreview");
+    const remove = $("#btnDefaultCoverRemove");
+    if (!preview) return;
+    const url = defaultCoverUrl();
+    preview.classList.toggle("has-image", Boolean(url));
+    preview.innerHTML = url
+      ? `<img src="${escapeHtml(url)}" alt="当前默认专辑封面">`
+      : "<span>未设置 · 用内置默认封面</span>";
+    if (remove) remove.disabled = !url || defaultCoverBusy;
+    const pick = $("#btnDefaultCoverPick");
+    if (pick) {
+      pick.disabled = defaultCoverBusy;
+      pick.textContent = defaultCoverBusy ? "上传中…" : "选择图片…";
+    }
+  }
+
+  async function uploadDefaultCover(file) {
+    if (!file || defaultCoverBusy) return;
+    const name = String(file.name || "");
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(name)) {
+      toast("只支持 PNG / JPG / WebP / GIF 图片", true);
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast("图片最大 10MB", true);
+      return;
+    }
+    defaultCoverBusy = true;
+    renderDefaultCover();
+    try {
+      const data = await api("/api/admin/default-cover", {
+        method: "POST",
+        headers: {
+          "content-type": file.type || "application/octet-stream",
+          "x-file-name": encodeURIComponent(name),
+        },
+        body: file,
+      });
+      if (adminState) adminState.defaultCoverUrl = data.defaultCoverUrl || "";
+      if (state) state.defaultCoverUrl = data.defaultCoverUrl || "";
+      toast("已保存默认专辑封面，没有封面的歌曲会显示这张图");
+      try { await refreshAdminState(); } catch {}
+    } catch (error) {
+      toast(error.message || "上传失败", true);
+    } finally {
+      defaultCoverBusy = false;
+      renderDefaultCover();
+    }
+  }
+
+  $("#btnDefaultCoverPick")?.addEventListener("click", () => {
+    if (defaultCoverBusy) return;
+    $("#defaultCoverFile")?.click();
+  });
+
+  $("#defaultCoverFile")?.addEventListener("change", async (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    await uploadDefaultCover(file);
+  });
+
+  $("#btnDefaultCoverRemove")?.addEventListener("click", async () => {
+    if (defaultCoverBusy) return;
+    const ok = await askConfirm("恢复内置默认封面？", "已上传的默认专辑封面会被删除，没有封面的歌曲将改回显示内置的默认封面图。", "恢复内置");
+    if (!ok) return;
+    defaultCoverBusy = true;
+    renderDefaultCover();
+    try {
+      await api("/api/admin/default-cover", { method: "DELETE" });
+      if (adminState) adminState.defaultCoverUrl = "";
+      if (state) state.defaultCoverUrl = "";
+      toast("已恢复内置默认封面");
+      try { await refreshAdminState(); } catch {}
+    } catch (error) {
+      toast(error.message || "操作失败", true);
+    } finally {
+      defaultCoverBusy = false;
+      renderDefaultCover();
+    }
   });
 
   /* ==================== 导航 ==================== */

@@ -1635,6 +1635,15 @@ main {
 .switch-row small { color: var(--text-3); font-size: var(--fs-xs); }
 
 .autoplay-settings { grid-column: 1 / -1; }
+.autoplay-settings select {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  color: var(--text-1);
+  background: var(--bg);
+  font-size: var(--fs-sm);
+}
 .shutdown-settings { grid-column: auto; }
 
 .shutdown-presets {
@@ -2349,6 +2358,69 @@ body.welcome-hidden .q-foot button { color: var(--text-2); background: var(--sur
   font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
 }
 .n-search button:hover { filter: brightness(1.08); }
+/* 点歌附言：搜索/歌单区上方的选填输入，点「加入队列 / 点播」时随请求带上 */
+.note-field {
+  display: flex; align-items: center; gap: var(--sp-2);
+  margin: var(--sp-3) 0 0; padding: 0 var(--sp-3); min-height: 38px;
+  border: 1px solid var(--n-line); border-radius: 12px;
+  background: color-mix(in oklab, var(--surface-1) 78%, transparent);
+  transition: border-color .18s;
+}
+.note-field:focus-within { border-color: var(--n-accent); }
+.note-field label { flex: 0 0 auto; font-size: var(--fs-xs); font-weight: 700; color: var(--text-muted); }
+.note-field input {
+  flex: 1; min-width: 0; border: none; outline: none; background: none;
+  padding: 8px 0; color: var(--text-primary); font-size: var(--fs-sm);
+}
+.note-field input::placeholder { color: var(--text-muted); }
+.queue-row .queue-note {
+  display: block; margin-top: 2px; color: var(--text-muted);
+  font-size: var(--fs-xs); overflow-wrap: anywhere;
+}
+
+/* ---------- 房间共享歌单（手机端）：卡片列表 + 可展开曲目 ---------- */
+.shared-playlists { margin-top: var(--sp-4); display: grid; gap: var(--sp-3); }
+.shared-playlists.empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); padding: var(--sp-8); min-height: 120px;
+}
+.shared-card {
+  border: 1px solid var(--n-line); border-radius: 14px; background: var(--surface-1);
+  padding: 12px; transition: border-color .15s;
+}
+.shared-card.is-open { border-color: color-mix(in oklab, var(--n-accent) 36%, var(--n-line)); }
+.shared-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.shared-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; }
+.shared-title strong { font-size: var(--fs-sm); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shared-title small { color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; }
+.shared-badge {
+  flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  color: var(--n-accent); background: color-mix(in oklab, var(--n-accent) 14%, transparent);
+}
+.shared-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.shared-acts .outline { height: 30px; padding: 0 10px; font-size: var(--fs-xs); }
+.shared-acts .outline.primary-soft { color: var(--n-accent); border-color: color-mix(in oklab, var(--n-accent) 36%, var(--n-line)); }
+.shared-acts .outline:disabled { opacity: .45; cursor: not-allowed; }
+.shared-tracks { margin-top: 10px; display: grid; gap: 6px; }
+.shared-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  padding: 7px 9px; border: 1px solid var(--n-line); border-radius: 10px; background: var(--surface-2);
+}
+.shared-row .meta { min-width: 0; flex: 1; }
+.shared-row .meta strong { display: block; font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shared-row .meta span { display: block; margin-top: 2px; color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shared-play {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--n-accent);
+  background: var(--n-accent); color: #fff; font-size: 12px; cursor: pointer;
+}
+.shared-play:hover { filter: brightness(1.08); }
+.shared-play:disabled { opacity: .45; cursor: not-allowed; }
+.shared-note { padding: 4px 2px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+@media (max-width: 560px) {
+  .shared-head { align-items: flex-start; }
+  .shared-acts { width: 100%; }
+  .shared-acts .outline { flex: 1 1 auto; text-align: center; }
+}
 
 /* 结果列表：两列卡片网格 + 分页（JS 渲染 .result-row） */
 #musicResults.results, #biliResults.results, #personalPlaylist.results { 
@@ -2430,6 +2502,19 @@ body.welcome-hidden .q-foot button { color: var(--text-2); background: var(--sur
 .q-head b { font-size: var(--fs-md); }
 .q-head span { color: var(--text-muted); font-size: var(--fs-xs); }
 .q-head #queueCount { color: var(--text-primary); }
+/* 「约 N 分钟后轮到你」/「正在播放你点的歌」提示条 */
+.queue-wait {
+  margin: 0 var(--sp-2) var(--sp-3); padding: 7px 10px; border-radius: 10px;
+  font-size: var(--fs-xs); font-weight: 600; line-height: 1.4;
+  color: var(--text-secondary, var(--text-muted));
+  background: color-mix(in oklab, var(--surface-1) 86%, transparent);
+  border: 1px solid var(--n-line);
+}
+.queue-wait.is-now {
+  color: var(--text-primary);
+  border-color: var(--n-accent);
+  background: color-mix(in oklab, var(--n-accent) 14%, var(--surface-1));
+}
 .queue-card .queue-list { flex: 1; overflow-y: auto; min-height: 120px; padding: 0 var(--sp-1); }
 .queue-card .queue-list.empty-state { border: none; padding: var(--sp-6) var(--sp-2); flex: 1; justify-content: center; }
 
@@ -2979,7 +3064,10 @@ body.admin-overlay-open { overflow: hidden; }
 .np-btns { position: relative; }
 
 /* 音量气泡：从播放键那一排上方弹出，右对齐贴着音量键。
-   面板里带一行「这是主机音量」，避免用户以为是调手机自己的声音。 */
+   面板里带一行「这是主机音量」，避免用户以为是调手机自己的声音。
+   r72：原来写的 --panel / --bg-raised / --text-primary 是旧命名，亮色主题下取不到值
+   （气泡底走 #1b1b1b 深色兜底、文字却继承亮色主题的深字），整块气泡看不清。
+   改用 theme.css 的真实令牌，深浅两套主题都跟着走。 */
 .np-vol {
   position: absolute;
   right: 0;
@@ -2987,10 +3075,11 @@ body.admin-overlay-open { overflow: hidden; }
   z-index: 40;
   width: min(264px, 82vw);
   padding: 12px 14px 11px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-2);
   border-radius: 14px;
-  background: var(--panel, var(--bg-raised, #1b1b1b));
-  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, .7);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+  color: var(--text-2);
 }
 .np-vol.hidden { display: none; }
 .np-vol-head {
@@ -3000,12 +3089,12 @@ body.admin-overlay-open { overflow: hidden; }
   gap: 10px;
   margin-bottom: 9px;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--text-2);
 }
 .np-vol-head b {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-1);
   font-variant-numeric: tabular-nums;
 }
 .np-vol input[type=range] {
@@ -3020,8 +3109,8 @@ body.admin-overlay-open { overflow: hidden; }
   height: 4px;
   border-radius: 2px;
   background: linear-gradient(90deg,
-    var(--text-secondary) 0, var(--text-secondary) var(--fill, 80%),
-    rgba(255, 255, 255, .16) var(--fill, 80%), rgba(255, 255, 255, .16) 100%);
+    var(--accent) 0, var(--accent) var(--fill, 80%),
+    var(--track) var(--fill, 80%), var(--track) 100%);
 }
 .np-vol input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -3030,8 +3119,8 @@ body.admin-overlay-open { overflow: hidden; }
   margin-top: -5px;
   border-radius: 50%;
   border: none;
-  background: var(--text-primary, #fff);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+  background: var(--text-1);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
 }
 .np-vol-note {
   display: block;
@@ -3039,8 +3128,7 @@ body.admin-overlay-open { overflow: hidden; }
   font-size: 11.5px;
   font-style: normal;
   line-height: 1.5;
-  color: var(--text-tertiary, var(--text-secondary));
-  opacity: .85;
+  color: var(--text-3);
 }
 /* 静音时把图标压暗，跟「关掉的喇叭」语义一致 */
 .np-btn.is-muted { opacity: .45; }

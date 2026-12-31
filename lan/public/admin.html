@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#08070A">
+  <meta name="theme-color" content="#0b0e14">
   <title>控制室 · 一起听</title>
   <link rel="stylesheet" href="/theme.css?v=20261101-monet1">
-  <link rel="stylesheet" href="/admin.css?v=20261122-a2">
+  <link rel="stylesheet" href="/admin.css?v=20261228-a4">
 </head>
 <body class="theme-dark">
 
@@ -261,6 +261,14 @@
               <div class="v"><label class="sw"><input type="checkbox" id="setAllowRepeatOne" data-live-key="allowRepeatOne"><i></i></label></div>
             </div>
             <div class="row">
+              <div class="k"><b>允许远程调音量</b><small>关闭后只有主机/管理员能改音量</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowRemoteVolume" data-live-key="allowRemoteVolume"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>允许切换播放模式</b><small>关闭后普通成员不能改顺序/随机/循环</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setAllowPlayMode" data-live-key="allowPlayMode"><i></i></label></div>
+            </div>
+            <div class="row">
               <div class="k"><b>开放普通用户管理</b><small>多数管理功能对所有人开放，音源与账号除外</small></div>
               <div class="v"><label class="sw"><input type="checkbox" id="setAllowUserAdmin" data-live-key="allowUserAdmin"><i></i></label></div>
             </div>
@@ -289,7 +297,7 @@
               <div>
                 <div class="row">
                   <div class="k"><b>下一首缓存</b><small>提前把下一首下到本机，换歌不再等网络；0 = 关闭</small></div>
-                  <div class="v"><input class="inp num" id="setAudioCache" data-pend="audioCacheMb" data-label="下一首缓存上限" type="number" min="0" max="8192" step="128"><span class="unit">MB</span></div>
+                  <div class="v"><input class="inp num" id="setAudioCache" data-pend="audioCacheMb" data-label="下一首缓存上限" type="number" min="0" max="20480" step="128"><span class="unit">MB</span></div>
                 </div>
                 <div class="row">
                   <div class="k"><b>缓存占用</b><small id="audioCacheUsage">读取中…</small></div>
@@ -304,6 +312,17 @@
       <!-- ============ 自动播放 ============ -->
       <section class="panel" data-body="autoplay">
         <div class="cards">
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>自动播放来源</h2><p>队列空了、没人点歌时从哪批歌里挑下一首；红心歌曲和自建歌单直接读房间曲库，不依赖榜单接口</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>候选曲目</b><small id="autoPlaySourceHint">热门榜单：从热榜池里按平台权重、口味过滤与防重复规则挑选</small></div>
+              <div class="v"><select class="inp" id="autoPlaySourceSelect" aria-label="自动播放来源"></select></div>
+            </div>
+          </div>
+
           <div class="card wide">
             <div class="card-head">
               <div><h2>平台配比</h2><p>拖推子改权重，比例与合计实时换算；推子行程 0–2，更大的值用数字框填</p></div>
@@ -504,6 +523,62 @@
             </div>
             <div class="card-actions">
               <button class="btn" data-apply type="button">保存背景</button>
+            </div>
+          </div>
+
+          <!-- r79 · 自定义默认专辑封面：歌曲没有封面时显示的图片（只影响「没封面」的歌曲，有封面的照常显示原封面） -->
+          <div class="card">
+            <div class="card-head">
+              <div><h2>默认专辑封面</h2><p>歌曲没有封面时显示这张图；不设置就用内置默认封面</p></div>
+              <span class="mode live">即时</span>
+            </div>
+            <div class="row stack">
+              <div class="k"><b>封面图片</b><small>PNG / JPG / WebP / GIF，建议正方形（如 500×500），最大 10MB；上传后立即应用到影院、桌面歌词、手机与 TV</small></div>
+              <div class="v">
+                <div class="default-cover-box">
+                  <div class="default-cover-preview" id="defaultCoverPreview"><span>未设置</span></div>
+                  <div class="default-cover-actions">
+                    <input type="file" id="defaultCoverFile" accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif" hidden>
+                    <button class="btn" id="btnDefaultCoverPick" type="button">选择图片…</button>
+                    <button class="btn ghost" id="btnDefaultCoverRemove" type="button">恢复内置封面</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- r72 · 沉浸歌词外观：影院「沉浸」/ TV 大屏里的歌词字体、字号；r73/r74 · 歌词模糊效果开关（取代误加的不透明度）；r75 · 关 = 只有当前句亮白，其余暗一档 -->
+          <div class="card wide">
+            <div class="card-head">
+              <div><h2>沉浸歌词外观</h2><p>影院「沉浸」和 TV 大屏里的歌词：歌词模糊效果、字体、字号</p></div>
+              <span class="mode apply">应用后生效</span>
+            </div>
+            <div class="row">
+              <div class="k"><b>歌词模糊效果</b><small>开（默认）：当前句以外的歌词（唱过的和还没唱到的）模糊显示，突出正在唱的当前句；关：不模糊，只有正在唱的当前句正常亮白高亮，唱过的和还没唱到的歌词也清晰显示但暗一档（开关即时生效）</small></div>
+              <div class="v"><label class="sw"><input type="checkbox" id="setLyricsImmersiveNextBlur" data-live-key="lyricsImmersiveNextBlur"><i></i></label></div>
+            </div>
+            <div class="row">
+              <div class="k"><b>歌词字体</b><small>只作用于沉浸模式 / TV 大屏的歌词，默认跟随界面字体</small></div>
+              <div class="v">
+                <select class="inp" id="lyricsImmersiveFont" data-pend="lyricsImmersiveFont" data-label="沉浸歌词字体">
+                  <option value="system">跟随界面（默认）</option>
+                  <option value="yahei">微软雅黑</option>
+                  <option value="dengxian">等线</option>
+                  <option value="simhei">黑体</option>
+                  <option value="simsun">宋体</option>
+                  <option value="kaiti">楷体</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div class="k"><b>歌词字号</b><small>60 到 160（%），默认 100；在原来的字号上整体放大 / 缩小</small></div>
+              <div class="v">
+                <input class="inp num" id="lyricsImmersiveScale" data-pend="lyricsImmersiveScale" data-label="沉浸歌词字号" type="number" min="60" max="160">
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button class="btn" data-apply type="button">保存歌词外观</button>
             </div>
           </div>
 
@@ -725,6 +800,12 @@
         <div class="p"><i id="nowProgress"></i></div>
         <div class="f" id="nowFrom">来源 — · 点播 —</div>
         <div class="f" id="nowSource">播放音源 —</div>
+        <div class="now-ctl" id="nowCtl" role="group" aria-label="远程播放控制">
+          <button class="btn sm" id="nowReplayBtn" type="button" title="让主机从头重播当前歌曲">重播</button>
+          <button class="btn sm" id="nowSkipBtn" type="button" title="让主机切到下一首">跳过</button>
+          <button class="btn sm" id="nowModeBtn" type="button" title="切换播放模式（顺序 / 列表循环 / 单曲循环 / 随机）">模式：—</button>
+          <button class="btn sm danger" id="nowBanBtn" type="button" title="拉黑当前歌曲并立即切歌">拉黑并切歌</button>
+        </div>
       </div>
 
       <div>
@@ -746,6 +827,7 @@
     <div class="login-head">
       <span class="login-logo"><img src="/cinema-assets/logo.svg?v=20261127-r39" alt=""></span>
       <div>
+        <span class="login-eyebrow">CONTROL ROOM</span>
         <h2 id="loginTitle">登录控制室</h2>
         <p>登录后直接进入管理界面，不会打断正在播放的歌</p>
       </div>
@@ -781,6 +863,6 @@
 <div id="toast" class="toast" role="status"></div>
 
 <script src="/qrcode.min.js?v=1.0.0"></script>
-<script src="/admin.js?v=20261122-a2"></script>
+<script src="/admin.js?v=20261230-r79"></script>
 </body>
 </html>

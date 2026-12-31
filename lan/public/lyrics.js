@@ -36,10 +36,12 @@
   }
 
   // 「歌名 - 歌手」这类标题行（歌名常带 Live/Remix 后缀，比较前先去掉括号）
+  // 分隔符只认短横/间隔号：以前把空白也算分隔符，歌词「后来 我总算学会了如何去爱」
+  // 因为歌名叫《后来》被整句当成标题行吞掉。
   function isTitleLine(line, title) {
     const cleanTitle = String(title || "").replace(/[（(][^)）]*[)）]/g, "").trim();
     if (!cleanTitle) return false;
-    return line.startsWith(cleanTitle) && /^[\s\-–—·]/.test(line.slice(cleanTitle.length));
+    return line.startsWith(cleanTitle) && /^\s*[-–—·]/.test(line.slice(cleanTitle.length));
   }
 
   /* ---------------- LRC（行级 + 行内 <mm:ss.xx> 逐字标签混排） ----------------
@@ -86,14 +88,22 @@
       WORD_TAG_RE.lastIndex = 0;
       let match;
       while ((match = WORD_TAG_RE.exec(body)) !== null) {
-        marks.push({ index: match.index + match[0].length, time: Number(match[1]) * 60 + Number(match[2]) + Number(`0.${match[3] || "0"}`) });
+        marks.push({ start: match.index, index: match.index + match[0].length, time: Number(match[1]) * 60 + Number(match[2]) + Number(`0.${match[3] || "0"}`) });
       }
 
       if (marks.length) {
         const words = [];
         let fullText = "";
+        // 第一个字标签之前的文字（增强 LRC 偶尔省略首字的标签）也别丢，按行起始时间算
+        if (marks[0].start > 0) {
+          const lead = body.slice(0, marks[0].start).replace(/<[^>]*>/g, "");
+          if (lead) {
+            fullText += lead;
+            words.push({ text: lead, start: stamps[0], end: 0 });
+          }
+        }
         for (let index = 0; index < marks.length; index += 1) {
-          const stop = index + 1 < marks.length ? marks[index + 1].index : body.length;
+          const stop = index + 1 < marks.length ? marks[index + 1].start : body.length;
           const seg = body.slice(marks[index].index, stop).replace(/<[^>]*>/g, "");
           fullText += seg;
           words.push({ text: seg, start: marks[index].time, end: 0 });
@@ -144,23 +154,35 @@
       if (startTime === null) continue;
       const words = [];
       let fullText = "";
-      const wordRe = /\((\d+),(\d+),\d+\)([^(\[]*)/g;
-      let match;
-      while ((match = wordRe.exec(rawLine)) !== null) {
-        const rawStart = msToSeconds(match[1]);
-        const dur = msToSeconds(match[2]);
-        const seg = match[3];
-        if (rawStart === null || dur === null || !seg) continue;
+      // 先找出所有 (起始ms,字长ms,0) 标签，再把相邻标签之间的文字整段当字。
+      // 以前用 /\((\d+),(\d+),\d+\)([^(\[]*)/g 取「标签后不含括号的连续文字」，
+      // 歌词里一旦出现 (Yeah)、[音效] 这类普通括号，那一段就被截断吞掉了。
+      const tagRe = /\((\d+),(\d+),\d+\)/g;
+      const tags = [];
+      let tagMatch;
+      while ((tagMatch = tagRe.exec(rawLine)) !== null) {
+        tags.push({
+          start: tagMatch.index,
+          index: tagMatch.index + tagMatch[0].length,
+          rawStart: msToSeconds(tagMatch[1]),
+          dur: msToSeconds(tagMatch[2]),
+        });
+      }
+      for (let index = 0; index < tags.length; index += 1) {
+        const tag = tags[index];
+        const stop = index + 1 < tags.length ? tags[index + 1].start : rawLine.length;
+        const seg = rawLine.slice(tag.index, stop);
+        if (tag.rawStart === null || tag.dur === null || !seg) continue;
         fullText += seg;
         // 哨兵值：(0,0,0) 或任何绝对时间早于整行开头的标签都不可信
-        const isSentinel = (rawStart === 0 && dur === 0) || rawStart < startTime - 0.001;
+        const isSentinel = (tag.rawStart === 0 && tag.dur === 0) || tag.rawStart < startTime - 0.001;
         if (isSentinel) {
           // 贴到前一个字结束；行首的第一个哨兵才用行起始时间
           const anchor = words.length ? words[words.length - 1].end : startTime;
           words.push({ text: seg, start: anchor, end: anchor });
           continue;
         }
-        words.push({ text: seg, start: rawStart, end: rawStart + dur });
+        words.push({ text: seg, start: tag.rawStart, end: tag.rawStart + tag.dur });
       }
       const text0 = fullText.trim();
       if (!text0) continue;

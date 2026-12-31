@@ -17,7 +17,8 @@
 //     material|<hwnd>|<state>|<a>|<r>|<g>|<b> -> OK | ERR:<reason>
 //     clear|<hwnd>                            -> OK | ERR:<reason>
 //     region|<hwnd>|<w>|<h>|<radius>          -> OK | ERR:<reason>
-//     popup|<hwnd>                            -> OK | ERR:<reason>
+//     popup|<hwnd>                            -> OK | FIXED|<oldstyle>|<newstyle> | ERR:<reason>
+//     noactivate|<hwnd>|<0|1>                 -> OK | FIXED|<oldex>|<newex> | ERR:<reason>
 //     ping                                    -> PONG
 //     quit                                    -> (exit)
 //
@@ -167,6 +168,8 @@ internal static class WindowProbe
         if (command == "clear") return Clear(parts);
         if (command == "region") return Region(parts);
         if (command == "popup") return Popup(parts);
+        if (command == "noactivate") return NoActivate(parts);
+        if (command == "heal") return Heal(parts);
         return "ERR:unknown-command";
     }
 
@@ -331,18 +334,24 @@ internal static class WindowProbe
     }
 
     /// <summary>
-    /// popup|hwnd —— 给窗口补上 WS_POPUP。
+    /// popup|hwnd —— 把歌词窗钉成「纯弹出窗」：WS_POPUP 置位、所有非客户区
+    /// 标题条相关的位清掉（r76）。
     ///
-    /// 桌面歌词窗是 Electron 的无边框透明窗，实测样式位只有
-    /// 0x14000000（WS_VISIBLE|WS_CLIPSIBLINGS），**没有 WS_POPUP**。
-    /// 缺了它，Windows 会把这个顶层窗当「overlapped」对待，在客户区
-    /// 上方画一条约 25px 的非客户区标题条（浅灰、带窗口标题文字），
-    /// 把歌词顶下去一截，而且怎么改 title/thickFrame 都去不掉。
-    /// 补上 WS_POPUP 再 SetWindowPos(SWP_FRAMECHANGED) 让系统重算
-    /// 非客户区，那条就消失了。
-    ///
-    /// 只加位、不清位：WS_CAPTION / WS_THICKFRAME 本来就没有，动了反而
-    /// 可能影响 Electron 自己的命中测试与缩放。
+    /// 背景：桌面歌词窗是 Electron 的无边框透明窗，实测样式位只有
+    /// 0x04000000（WS_CLIPSIBLINGS，连 WS_POPUP 都没有）。r70~r74 只「加」
+    /// WS_POPUP、不清别的位；r73 起看门狗每 800ms 幂等调一次，防止 Electron
+    /// 的 setResizable / setFocusable 把缓存样式写回时把位刷掉（r77 起宿主不再调
+    /// setFocusable，见 NoActivate）。
+    /// r75 曾额外设置「DWM 非客户区渲染策略 = 禁用」（DWM 的 NCRENDERING_POLICY
+    /// 属性）想压住用户机上的 520×23 浅色横条，结果把逐像素透明弄坏了（整个窗口
+    /// 变成不透明深灰 #2B2B2B 或纯黑），r76 撤掉，回到只清样式位的做法。
+    ///   1) 清掉 WS_CAPTION（含 WS_BORDER|WS_DLGFRAME）、WS_THICKFRAME、
+    ///      WS_SYSMENU、WS_MINIMIZEBOX、WS_MAXIMIZEBOX（0x00CF0000）；
+    ///   2) 置 WS_POPUP；
+    ///   3) 样式有变化才 SetWindowPos(SWP_FRAMECHANGED) 让系统重算非客户区。
+    /// 返回：已经是干净状态 → "OK"；这次做了修复 → "FIXED|<旧style>|<新style>"
+    /// （宿主据此写启动日志，方便下次从 startup.log 看出是谁把样式刷脏的）。
+    /// 样式位本来就是干净的窗口（Electron 无边框窗）不受影响，命中测试不依赖这些位。
     /// </summary>
     private static string Popup(string[] parts)
     {
@@ -357,12 +366,77 @@ internal static class WindowProbe
 
         const int GWL_STYLE = -16;
         const long WS_POPUP = 0x80000000L;
+        // WS_CAPTION(0x00C00000 = WS_BORDER|WS_DLGFRAME) | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        const long FRAME_BITS = 0x00CF0000L;
 
         long style = GetWindowLongPtr(hWnd, GWL_STYLE).ToInt64();
-        if ((style & WS_POPUP) != 0) return "OK";
+        long next = (style & ~FRAME_BITS) | WS_POPUP;
+        if (next == style) return "OK";
 
-        long next = style | WS_POPUP;
         SetWindowLongPtr(hWnd, GWL_STYLE, new IntPtr(next));
+        // SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED
+        const uint flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;
+        if (!SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, flags)) return "ERR:setpos-failed";
+        return "FIXED|" + style.ToString("X8", CultureInfo.InvariantCulture) + "|" +
+               next.ToString("X8", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// noactivate|hwnd|1|0 —— r77。给歌词窗加 / 去 WS_EX_NOACTIVATE（0x08000000），
+    /// 也就是「锁定后不抢焦点」那一位。
+    ///
+    /// 为什么不让 Electron 自己 setFocusable(false)：那样调过之后 0.1~0.5 秒，
+    /// 用户机上歌词窗顶部会多出一条 520×23 的浅色系统标题横条并锁存（解锁也抹不掉）；
+    /// 而外部进程用 SetWindowLongPtr 加同一个位（ex 变成一模一样的 08080028）等 8 秒
+    /// 都不出横条，再调一次 Electron setFocusable(false) 又立刻出。触发源是 Electron
+    /// 那条调用路径，所以改由探针在自己的消息循环里加 / 去这一位。
+    /// 返回：已是目标状态 → "OK"；改了 → "FIXED|<旧ex>|<新ex>"；失败 → "ERR:..."。
+    /// 不加 SetWindowPos：只改扩展样式，不触发 WM_NCCALCSIZE / 重画非客户区。
+    /// </summary>
+    private static string NoActivate(string[] parts)
+    {
+        if (parts.Length < 3) return "ERR:bad-args";
+        long rawHandle;
+        if (!long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out rawHandle))
+        {
+            return "ERR:bad-hwnd";
+        }
+        IntPtr hWnd = new IntPtr(rawHandle);
+        if (hWnd == IntPtr.Zero) return "ERR:no-hwnd";
+        int on = ParseInt(parts[2], 1) != 0 ? 1 : 0;
+
+        const int GWL_EXSTYLE = -20;
+        const long WS_EX_NOACTIVATE = 0x08000000L;
+
+        long ex = GetWindowLongPtr(hWnd, GWL_EXSTYLE).ToInt64();
+        long next = on == 1 ? (ex | WS_EX_NOACTIVATE) : (ex & ~WS_EX_NOACTIVATE);
+        if (next == ex) return "OK";
+        SetWindowLongPtr(hWnd, GWL_EXSTYLE, new IntPtr(next));
+        return "FIXED|" + ex.ToString("X8", CultureInfo.InvariantCulture) + "|" +
+               next.ToString("X8", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// heal|hwnd —— r79。让窗口重算一次非客户区，抹掉系统画回来的 520×23 标题横条。
+    ///
+    /// 背景：歌词窗可见时点一下桌面 / 别的窗口（前台窗口一变），0.4 秒内窗口顶部
+    /// 就会被系统画上一条经典「非活动标题栏」渐变条（InactiveTitle → GradientInactiveTitle，
+    /// 高 22 + 边框 1 = 23px，与窗口同宽）并锁存 —— 样式位、扩展样式、DWM 属性全程不变，
+    /// 所以 popup / noactivate 都看不见它。r79 沙盒实测：只调一次
+    /// SetWindowPos(SWP_FRAMECHANGED) 横条立刻消失，卡片内容与布局不受影响。
+    /// 只动非客户区重算：不移动、不改尺寸、不改 z 序、不激活窗口。
+    /// 返回：OK / ERR:setpos-failed。
+    /// </summary>
+    private static string Heal(string[] parts)
+    {
+        if (parts.Length < 2) return "ERR:bad-args";
+        long rawHandle;
+        if (!long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out rawHandle))
+        {
+            return "ERR:bad-hwnd";
+        }
+        IntPtr hWnd = new IntPtr(rawHandle);
+        if (hWnd == IntPtr.Zero) return "ERR:no-hwnd";
 
         // SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED
         const uint flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;

@@ -581,6 +581,10 @@ body {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* r72 · 控制室「沉浸歌词外观」：字体（默认跟随界面）；r73 起不透明度换成模糊效果开关（r74：关 = 不模糊；r75：关 = 只有当前句亮白、其余暗一档，见下） */
+  font-family: var(--tv-lyric-font, var(--font-ui));
+  /* r71：AMLL 歌词字号按这个容器的高（cqh）算，见下方 .amll-stage */
+  container-type: size;
   /* 唱过的从顶上渐渐隐掉，新的一句从底边浮上来 */
   -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 85%, transparent 100%);
   mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 85%, transparent 100%);
@@ -747,6 +751,91 @@ body {
   font-size: clamp(20px, 1.9vw, 48px);
   font-weight: 600;
   letter-spacing: .01em;
+}
+
+/* ---------- r71 · 沉浸模式歌词：AMLL 逐字舞台（YAQMC 同款） ----------
+   影院「沉浸」按钮打开的 TV 大屏，有同步歌词时 #lyrics 挂 .is-amll：
+   旧版 #lyricTrack 隐藏，#amllStage 里的 AMLL 0.5.2 DomLyricPlayer 接管 ——
+   粗体大行、当前句逐字扫光 + 弹性抬升、远处行缩小变淡模糊、换句弹簧滚动。
+   r71：整句水平居中（AMLL 官方是左对齐；用户要「沉浸模式歌词居中，不靠左」）。
+   字号按歌词舞台高的 6.2cqh（.lyric-stage 是 size 容器）：1920×1080 约 46px、
+   1440×900 约 35px、手机竖屏约 26px（歌词模式整屏给歌词时更大），短屏自动等比缩。
+   待机提示 / 静态歌词 / 无歌词 / 引擎加载中或失败仍是旧版 #lyricTrack。 */
+.amll-stage {
+  position: absolute;
+  inset: 0;
+  display: none;
+  overflow: hidden;
+  --lyrics-font-size: calc(clamp(18px, 6.2cqh, 104px) * var(--lyrics-font-scale, 1));
+  --lyrics-foreground: #fff;
+  --lyrics-font-weight: 700;
+  --lyrics-line-height: 1.16;
+  font-family: var(--tv-lyric-font, var(--font-ui));
+  font-size: var(--lyrics-font-size);
+  color: var(--lyrics-foreground);
+  /* 大屏没有 hover 交互：别让指针悬停把远处行的模糊抬掉 */
+  pointer-events: none;
+}
+.lyric-stage.is-amll .amll-stage { display: block; }
+.lyric-stage.is-amll .lyric-track { display: none; }
+.amll-stage .amll-lyric-player { width: 100%; height: 100%; }
+/* 覆盖对齐影院 / YAQMC 的 .amll-lyric-player.dom：把 AMLL 接到 TV 的字色 / 字体 / 字重 / 行高上，
+   布局、逐字扫光、弹簧滚动保持官方原样（AMLL 默认 plus-lighter 在深色幕布上会叠亮，改回 normal） */
+.amll-stage .amll-lyric-player.dom {
+  --amll-lp-color: var(--lyrics-foreground);
+  --amll-lp-font-size: inherit;
+  --amll-lp-hover-bg-color: transparent;
+  color: var(--lyrics-foreground);
+  font-family: var(--tv-lyric-font, var(--font-ui));
+  font-size: inherit;
+  font-weight: var(--lyrics-font-weight, 700);
+  font-synthesis: weight;
+  line-height: var(--lyrics-line-height, 1.16);
+  letter-spacing: -.038em;
+  mix-blend-mode: normal;
+}
+.amll-stage .amll-lyric-player.dom * { font-family: inherit; font-weight: inherit; }
+/* 译文小字：AMLL 默认 0.3 透明，三米外太淡；当前句再提亮一档 */
+.amll-stage .amll-lyric-player .FmKaba_lyricSubLine { opacity: .46; }
+.amll-stage .amll-lyric-player .FmKaba_lyricLine.FmKaba_active .FmKaba_lyricSubLine { opacity: .78; }
+/* r71 · 歌词居中：AMLL 官方每句从左侧排起，这里让主线与译文的每一行都居中；
+   逐字扫光、逐字跳动、弹簧滚动都是行内相对位移，不受对齐影响。
+   .FmKaba_lyricLine 官方 margin:-.2em 配 padding:.2em，只往左多探了 0.2em 没往右补，
+   不然居中的整句会整块偏左约 0.2em（46px 字号下约 9px）；把左右负外边距归零让盒子对称。
+   非当前句会以 transform-origin:0（左缘）缩到 0.97 倍，居中排时会把整句往左拽十几像素，
+   缩放原点改回正中——竖轴不变，仍然是绕行中心缩放。 */
+.amll-stage .amll-lyric-player.dom .FmKaba_lyricLineWrapper { align-items: center; }
+.amll-stage .amll-lyric-player.dom .FmKaba_lyricLine { margin-left: 0; margin-right: 0; transform-origin: center center; }
+.amll-stage .amll-lyric-player.dom .FmKaba_lyricMainLine,
+.amll-stage .amll-lyric-player.dom .FmKaba_lyricSubLine { text-align: center; }
+/* r75 · 「歌词模糊效果」关掉（#lyrics.is-next-plain）：不模糊，但只有正在唱的当前句正常亮白，
+   唱过的 / 还没唱到的歌词清晰、暗一档显示（r74 曾把它们提亮到和当前句一样，用户反馈太抢眼）。
+   ① AMLL 逐字舞台：脚本调 player.setEnableBlur(false)，AMLL 不再写 blur（wrapper 保持 opacity 1、
+      filter: blur(0px)）；但非当前句（SOLID 行）还会被 AMLL 自己的 --dark-mask-alpha（0.2~0.4，写在
+      .FmKaba_lyricLine 的行内样式里、再被每个词 span 的 opacity: var(--dark-mask-alpha) 引用）按远近压灰。
+      这里用 !important 把非当前行的两个蒙版 alpha 统一钉到 0.45（!important 的样式表声明压过行内自定义属性）：
+      清晰不糊、比当前句暗一档，又不像模糊档的 0.2 那样几乎看不清。
+      当前句（.FmKaba_active）不碰：它仍是逐字扫光 + 未唱部分 0.4 的 AMLL 原样（「唱的歌词正常」）。
+   ② 旧版滚动轨道兜底（AMLL 引擎加载中 / 加载失败）：未唱 / 唱过行原本只是淡色（.2~.48），
+      和 AMLL 舞台同一档：主句 0.45、译文 0.32；:has(.is-active) 保证待机提示 / 静态整段歌词不受影响。 */
+.lyric-stage.is-next-plain .amll-stage .amll-lyric-player.dom .FmKaba_lyricLine:not(.FmKaba_active) {
+  --bright-mask-alpha: .45 !important;
+  --dark-mask-alpha: .45 !important;
+}
+.lyric-stage.is-next-plain .lyric-track:has(.lyric-cell.is-active) .lyric-cell:not(.is-active) .lyric-other {
+  color: rgba(255, 255, 255, .45);
+}
+.lyric-stage.is-next-plain .lyric-track:has(.lyric-cell.is-active) .lyric-cell:not(.is-active) .lyric-trans {
+  color: rgba(255, 255, 255, .32);
+}
+/* 系统「减少动态效果」：AMLL 的字形抬升 / 辉光走 Web Animations，用 !important 压掉动画效果，
+   保留官方逐字扫光本身（YAQMC 同款做法） */
+.amll-stage[data-word-jump='false'] .FmKaba_emphasize,
+.amll-stage[data-word-jump='false'] .FmKaba_emphasize *,
+.amll-stage[data-word-jump='false'] .FmKaba_emphasizeWrapper,
+.amll-stage[data-word-jump='false'] .FmKaba_emphasizeWrapper * {
+  transform: none !important;
+  text-shadow: none !important;
 }
 
 /* ---------- 无歌词：右栏放大排 歌名 / 歌手 / 波形进度 ----------

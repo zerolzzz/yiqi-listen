@@ -31,8 +31,13 @@ function randomId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const clientId = localStorage.getItem("yiqi-lan-client-id") || randomId();
+let clientId = localStorage.getItem("yiqi-lan-client-id") || randomId();
 localStorage.setItem("yiqi-lan-client-id", clientId);
+
+function regenerateClientId() {
+  clientId = randomId();
+  localStorage.setItem("yiqi-lan-client-id", clientId);
+}
 
 const pageUrl = new URL(location.href);
 let hostToken = pageUrl.searchParams.get("host") || sessionStorage.getItem("yiqi-lan-host-token") || "";
@@ -52,6 +57,10 @@ let currentKey = "";          // itemKey + playbackId，用来判定「换歌」
 let lyricItemKey = "";
 let lyricLines = [];
 let lyricPendingKey = "";     // 歌词还在拉取中的那首歌：底栏先给呼吸微光，别先甩「无歌词」
+// r79 · 当前歌词是不是自定义的（手动上传 / 搜索结果里挑的）：{ kind, origin, uploader }；
+// 有值且正在显示时，歌词区右上角出现来源标签 +「删除歌词」（用错了/不是原曲的歌词就删掉）。
+let lyricCustom = null;
+let deleteLyricBusy = false;
 let lastCoverKey = "";
 let lastCardsKey = "";
 let lastQueueListKey = "";
@@ -118,6 +127,31 @@ const FLUX_GLOW_STEPS = { weak: 0.3, mid: 0.5, strong: 0.78 };
 // 它跟歌词颜色是同一个颜色，只是把不透明度压低 —— 所以换字色时
 // 后半句会跟着变色（不是固定的灰）。
 const FLUX_DIM_STEPS = { faint: 0.34, normal: 0.46, bold: 0.6 };
+/* r70 · AMLL 逐字歌词（流光歌词）新增档位：行距 / 当前句位置。
+   取值对齐 YAQMC 的默认与范围：lineHeight 1.05~1.60（默认 1.16），
+   followAnchor 0.1~0.9（默认 0.35，表示当前句中心落在歌词区高度的 35% 处）。 */
+const FLUX_LINE_HEIGHT_STEPS = { tight: 1.05, normal: 1.16, loose: 1.4 };
+const FLUX_ANCHOR_POS = { upper: 0.25, mid: 0.35, lower: 0.5 };
+/* AMLL 控制器状态：声明在这里是因为 applyFluxStyle 在模块顶部（applyTheme 之后）
+   就会跑一次，那时它要读 amllState.stage 把字号/行距写到舞台上。播放器本身要等
+   boot 之后动态 import 引擎才建，早期 player 恒为 null，同步函数直接跳过。 */
+const amllState = {
+  mod: null,        // null=未加载 · false=加载失败（回退旧版流光）· 模块对象=就绪
+  loading: null,    // 加载中的 Promise
+  player: null,     // AMLL LyricPlayer 实例
+  stage: null,      // 挂载舞台 #amllStage
+  key: "",          // 当前 setLyricLines 对应的歌曲 key
+  lines: null,      // 当前 lyricLines 数组引用（换歌/换词后引用不同 → 重建）
+  built: null,      // 送进 AMLL 的行（调试/测试用）
+  sources: null,    // AMLL 行下标 → lyricLines 原始下标
+  active: false,    // #lyricsView 当前是否处于 AMLL 模式
+  lineIndex: -1,    // 当前句在 lyricLines 里的下标（同步右缘翻译竖轨）
+  lastTime: -1,     // 上一帧喂给 AMLL 的毫秒时间
+  lastTick: 0,      // 上一帧 performance.now()
+  playing: null,    // 上一帧告诉 AMLL 的播放状态
+  seeking: false,   // 下一帧用 isSeeking=true 喂一次（偏移/跳转后让弹簧直接落位）
+  styleSig: "",     // 上一次同步给播放器的外观签名（避免重复 calcLayout）
+};
 const FLUX_FONTS = {
   system: "",                                          // 跟随界面（正文那套无衬线）
   yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
@@ -146,12 +180,21 @@ function rgbToHex({ r, g, b }) {
 /** 读本机偏好；值不认识的（手改坏了 / 老版本留下的）一律回落到默认档 */
 function normalizeFluxStyle(saved) {
   const src = saved && typeof saved === "object" ? saved : {};
+  const pick = (table, value, fallback) => (Object.prototype.hasOwnProperty.call(table, value) ? value : fallback);
+  const bool = (value, fallback) => (typeof value === "boolean" ? value : fallback);
   return {
-    size: Object.prototype.hasOwnProperty.call(FLUX_SIZE_STEPS, src.size) ? src.size : "normal",
-    track: Object.prototype.hasOwnProperty.call(FLUX_TRACK_STEPS, src.track) ? src.track : "normal",
-    glow: Object.prototype.hasOwnProperty.call(FLUX_GLOW_STEPS, src.glow) ? src.glow : "mid",
-    dim: Object.prototype.hasOwnProperty.call(FLUX_DIM_STEPS, src.dim) ? src.dim : "normal",
-    font: Object.prototype.hasOwnProperty.call(FLUX_FONTS, src.font) ? src.font : "system",
+    size: pick(FLUX_SIZE_STEPS, src.size, "normal"),
+    track: pick(FLUX_TRACK_STEPS, src.track, "normal"),
+    glow: pick(FLUX_GLOW_STEPS, src.glow, "mid"),
+    dim: pick(FLUX_DIM_STEPS, src.dim, "normal"),
+    // r70 · AMLL 逐字歌词：行距 / 当前句位置 / 四个官方开关（默认值对齐 YAQMC）
+    lineHeight: pick(FLUX_LINE_HEIGHT_STEPS, src.lineHeight, "normal"),
+    anchor: pick(FLUX_ANCHOR_POS, src.anchor, "mid"),
+    spring: bool(src.spring, true),
+    scale: bool(src.scale, true),
+    blur: bool(src.blur, true),
+    hidePassed: bool(src.hidePassed, false),
+    font: pick(FLUX_FONTS, src.font, "system"),
     // 歌词颜色留空表示「跟随主题」：深色主题纯白、纸白主题近黑
     color: /^#[0-9a-f]{6}$/i.test(String(src.color || "")) ? String(src.color).toLowerCase() : "",
   };
@@ -277,9 +320,9 @@ function setFluxStyle(patch) {
 function previewFluxColor(hex) {
   const body = document.body;
   if (!body) return;
-  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 255, g: 255, b: 255 };
+  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 211, g: 217, b: 226 };
   const rgb = parseHexColor(hex, fallbackRgb);
-  body.style.setProperty("--flux-text", hex ? rgbToHex(rgb) : (themePaper ? "var(--ink)" : "#fff"));
+  body.style.setProperty("--flux-text", hex ? rgbToHex(rgb) : "var(--ink)");
   const values = fluxStyleValues();
   const alpha = (themePaper ? values.glow * 0.68 : values.glow).toFixed(3);
   body.style.setProperty("--flux-glow", `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`);
@@ -289,9 +332,9 @@ function previewFluxColor(hex) {
 function previewTransColor(hex) {
   const body = document.body;
   if (!body) return;
-  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 255, g: 255, b: 255 };
+  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 211, g: 217, b: 226 };
   const rgb = parseHexColor(hex, fallbackRgb);
-  body.style.setProperty("--trans-text", hex ? rgbToHex(rgb) : (themePaper ? "var(--ink)" : "#fff"));
+  body.style.setProperty("--trans-text", hex ? rgbToHex(rgb) : "var(--ink)");
   const values = transStyleValues();
   const alpha = (themePaper ? values.glow * 0.68 : values.glow).toFixed(3);
   body.style.setProperty("--trans-glow", `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`);
@@ -311,11 +354,11 @@ function applyFluxStyle() {
   }
   body.style.setProperty("--flux-font", fontFamily || "inherit");
 
-  // 字色：没设过就跟随主题（深色纯白 / 纸白近黑）。
+  // 字色：没设过就跟随主题（深色柔白 --ink / 纸白近黑，r69 起不再用纯白）。
   // 辉光颜色跟着字色走 —— 白字配白辉光、彩字配彩辉光，才不会「字是暖的、光是冷的」。
-  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 255, g: 255, b: 255 };
+  const fallbackRgb = themePaper ? { r: 38, g: 38, b: 34 } : { r: 211, g: 217, b: 226 };
   const rgb = parseHexColor(values.color, fallbackRgb);
-  body.style.setProperty("--flux-text", values.color ? rgbToHex(rgb) : (themePaper ? "var(--ink)" : "#fff"));
+  body.style.setProperty("--flux-text", values.color ? rgbToHex(rgb) : "var(--ink)");
   // 辉光的透明度由「弱/中/强」决定；纸白主题上同样的透明度会更刺眼，压到 0.68 倍
   const alpha = (themePaper ? values.glow * 0.68 : values.glow).toFixed(3);
   body.style.setProperty("--flux-glow", `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`);
@@ -334,7 +377,7 @@ function applyFluxStyle() {
   body.style.setProperty("--trans-size", `${(26 * t.size).toFixed(1)}px`);
   body.style.setProperty("--trans-track", `${t.track.toFixed(2)}em`);
   const tRgb = parseHexColor(t.color, fallbackRgb);
-  body.style.setProperty("--trans-text", t.color ? rgbToHex(tRgb) : (themePaper ? "var(--ink)" : "#fff"));
+  body.style.setProperty("--trans-text", t.color ? rgbToHex(tRgb) : "var(--ink)");
   const tAlpha = (themePaper ? t.glow * 0.68 : t.glow).toFixed(3);
   body.style.setProperty("--trans-glow", `rgba(${tRgb.r},${tRgb.g},${tRgb.b},${tAlpha})`);
   // 字号/字体一变，竖排的列数就变了：重新量一次，长句仍然要保证整句可见
@@ -343,6 +386,9 @@ function applyFluxStyle() {
   // 启动早期（applyTheme 在模块顶部就跑）逐字流光的模块级状态还没初始化，
   // 这里触发的重算会撞上 TDZ；那种情况下什么都不用做，第一句歌词会自己算。
   try { refitFlux(); } catch { /* 还没有活动句，等第一句自己算 */ }
+
+  // r70 · AMLL 逐字歌词：字号系数 / 行距 / 位置 / 开关同步到舞台与播放器
+  try { amllApplySettings(); } catch { /* 播放器还没建好，等第一次激活时再同步 */ }
 }
 
 /** 用户/服务端选定的基准档位（不含临时降档） */
@@ -385,28 +431,24 @@ function toast(message) {
   toastTimer = setTimeout(() => node.classList.add("hidden"), 2800);
 }
 
-/* 轻量点按反馈：行选中高亮 + 指针处波纹。
-   波纹是 body 上的独立浮层——加入自建歌单会触发 SSE 快照重绘整张曲目表，
-   挂行上的动画会被一起冲掉，挂 body 才留得住。 */
-let tapFeedbackSeq = 0;
-function tapFeedback(row, event) {
-  if (row?.classList) {
+/* 轻量点按反馈：只给行加短促高亮，按压缩放与回弹交给 CSS :active。
+   不做强制同步重排，也不生成扩散波纹——SSE 快照重绘整张曲目表时，
+   高亮由各行独立计时收尾，不会出现波纹残留或反馈忽长忽短。 */
+function tapFeedback(row) {
+  if (!row?.classList) return;
+  row.classList.add("is-tapped");
+  if (row._tapTimer) clearTimeout(row._tapTimer);
+  row._tapTimer = setTimeout(() => {
     row.classList.remove("is-tapped");
-    void row.offsetWidth;               // 强制重排，让连续两次点击的动画能重播
-    row.classList.add("is-tapped");
-    const seq = ++tapFeedbackSeq;
-    setTimeout(() => { if (seq === tapFeedbackSeq) row.classList.remove("is-tapped"); }, 640);
-  }
-  const x = event?.clientX;
-  const y = event?.clientY;
-  if (Number.isFinite(x) && Number.isFinite(y)) {
-    const ring = document.createElement("span");
-    ring.className = "tap-ripple";
-    ring.style.left = `${x}px`;
-    ring.style.top = `${y}px`;
-    document.body.appendChild(ring);
-    setTimeout(() => ring.remove(), 620);
-  }
+    row._tapTimer = null;
+  }, 220);
+}
+/* 搜索点歌按钮的短暂确认态：松开后仍压暗一下，避免接口未回时像没点到 */
+function confirmPress(button) {
+  if (!button?.classList) return;
+  button.classList.add("is-confirmed");
+  if (button._confirmTimer) clearTimeout(button._confirmTimer);
+  button._confirmTimer = setTimeout(() => button.classList.remove("is-confirmed"), 220);
 }
 /** 曲目在歌单详情里的原始 song（按渲染序号） */
 function detailSongAt(rank) {
@@ -421,7 +463,7 @@ async function enqueueDetailItem(item, { playNext = false, row = null, rank = -1
   if (!row && Number.isInteger(rank) && rank >= 0) {
     row = document.querySelector(`#plBody .pd-row[data-detail-rank="${rank}"]`);
   }
-  tapFeedback(row, event);
+  tapFeedback(row);
   try {
     await api("/api/queue", {
       method: "POST",
@@ -451,14 +493,16 @@ const ASSET_PAPER = {
   cover: "/cinema-assets/cover-default-paper.svg?v=20261130-r45",
 };
 function themeAssets() { return themePaper ? ASSET_PAPER : ASSET_DARK; }
-function defaultCover() { return themeAssets().cover; }
+/* r79 · 歌曲没有封面时的兜底图：控制台上传过「默认专辑封面」就用它（/api/default-cover/...），
+   没设置才回到当前主题的内置默认封面（夜黑 / 纸白各一张）。 */
+function defaultCover() { return String(state?.defaultCoverUrl || "") || themeAssets().cover; }
 
 /* 黑白模式图标：顶栏右上角那枚按钮显示「当前是什么模式」而不是「将变成什么」——
    月亮=现在是深色墨炭，太阳=现在是浅色纸白，点一下互换。语义照 Windows / macOS /
    微信 / 网易云同一套，不用再解释。 */
-const THEME_ICON_MOON = '<path d="M20.6 14.6A8.6 8.6 0 1 1 9.4 3.4a6.9 6.9 0 0 0 11.2 11.2z"/>';
-const THEME_ICON_SUN = '<circle cx="12" cy="12" r="4.2"/>'
-  + '<path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>';
+const THEME_ICON_MOON = '<path d="M12 3.2a6.2 6.2 0 0 0 8.8 8.8A8.8 8.8 0 1 1 12 3.2Z"/>';
+const THEME_ICON_SUN = '<circle cx="12" cy="12" r="4"/>'
+  + '<path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.35 5.35l1.56 1.56M17.09 17.09l1.56 1.56M18.65 5.35l-1.56 1.56M6.91 17.09l-1.56 1.56"/>';
 
 function renderThemeIcon() {
   const icon = $("#themeIcon");
@@ -539,22 +583,10 @@ function hostPost(payload) {
   return false;
 }
 
-/* ---------- 动态背景（照搬 TV 大屏：模糊封面幕布 + 粒子星河） ----------
+/* ---------- 动态背景（照搬 TV 大屏：光斑 + 粒子星河） ----------
    布局不再用 1600×934 固定画布缩放（窗口拉宽会两边留白），改由 CSS 铺满，
-   所以这里只负责：① 把当前封面铺成虚化幕布；② 在 canvas 上画缓慢漂移的星点。 */
-function renderStage(item) {
-  const layer = $("#stageLayer");
-  if (!layer) return;
-  const cover = item ? coverUrlFor(item) : "";
-  if (!cover) {
-    layer.classList.remove("ready");
-    layer.style.backgroundImage = "";
-    return;
-  }
-  layer.style.backgroundImage = `url("${cover}")`;
-  layer.classList.add("ready");
-}
-
+   所以这里只负责在 canvas 上画缓慢漂移的星点。
+   r69：封面幕布（#stageLayer）与歌名/时间水印已移除，背景回到默认星光幕。 */
 function createStarField() {
   const canvas = $("#starCanvas");
   if (!canvas || !canvas.getContext) return;
@@ -729,15 +761,29 @@ async function api(path, options = {}, autoRejoined = false) {
       return api(path, options, true);
     } catch { /* 交给下面的报错 */ }
   }
-  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(data.error || `请求失败 (${response.status})`);
+    error.code = data.code || "";
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 async function joinRoom(requestedNickname = "", quiet = false) {
-  const data = await api("/api/join", {
+  const joinOnce = () => api("/api/join", {
     method: "POST",
     body: JSON.stringify({ clientId, nickname: requestedNickname }),
   });
+  let data;
+  try {
+    data = await joinOnce();
+  } catch (error) {
+    // 设备标识已被占用（旧数据/复制的浏览器配置）：换一个新的随机标识重试一次
+    if (error?.code !== "device-conflict") throw error;
+    regenerateClientId();
+    data = await joinOnce();
+  }
   userToken = data.token || "";
   nickname = data.nickname || "";
   localStorage.setItem("yiqi-lan-user-token", userToken);
@@ -834,12 +880,34 @@ function setRoomLabel(fallback) {
   document.title = room.includes("影院版") ? room : `${room} · 影院版`;
 }
 
-/* 服务端音源占位：拿到声明就认为可解析，避免刷新后第一首被误判「没有音源」 */
+/* 服务端音源就绪检查：只有真的拿到音源代码才算就绪；没有音源（404 no-source）时
+   停在当前这首并提示，等控制室上传音源后（sourceRevision 变化）再自动重试。 */
+let sourceCheckedRevision = -1;
+let sourceCheckInFlight = null;
+
 async function markSourceReady() {
+  const revision = Number(state?.sourceRevision) || 0;
+  if (revision === sourceCheckedRevision || sourceCheckInFlight === revision) return;
+  sourceCheckInFlight = revision;
+  let ready = false;
+  let definitive = true;
   try {
-    await api("/api/host/source");
-    sourceReady = true;
-  } catch { sourceReady = true; /* 服务端自己会按声明逐个试，不必拦住前端 */ }
+    const data = await api("/api/host/source");
+    ready = Boolean(data && data.code);
+  } catch (error) {
+    ready = false;
+    definitive = error?.code === "no-source" || error?.status === 404;
+  }
+  if (sourceCheckInFlight === revision) sourceCheckInFlight = null;
+  // 检查期间版本又变了：交给后面的 renderState 按新版本重查
+  if ((Number(state?.sourceRevision) || 0) !== revision) return;
+  const wasReady = sourceReady;
+  sourceReady = ready;
+  if (definitive) sourceCheckedRevision = revision;
+  // 之前因为没音源停在 error 上：音源补上了就重试当前这首
+  if (ready && !wasReady && isHost && state?.playback?.current && state.playback.status === "error") {
+    void loadHostPlayback(state.playback.current, true);
+  }
 }
 
 /* ---------- 曲目与封面 ---------- */
@@ -914,7 +982,7 @@ function isPreviewOnly(seconds, item) {
 }
 
 /* ---------- 音源解析（含翻唱过滤，与 app.js 同策略） ---------- */
-async function searchFallbackMusic(item, source) {
+async function searchFallbackMusic(item, source, signal) {
   if (!["tx", "wy", "kw", "kg", "mg"].includes(source)) return null;
   const queries = [`${item.title || ""} ${item.artist || ""}`.trim(), item.title];
   const pool = [];
@@ -922,14 +990,15 @@ async function searchFallbackMusic(item, source) {
     if (!query) continue;
     if (pickBestMusicMatch(item, pool)) break;
     try {
-      const data = await api(`/api/search?q=${encodeURIComponent(query)}&platform=${encodeURIComponent(source)}`);
+      const data = await api(`/api/search?q=${encodeURIComponent(query)}&platform=${encodeURIComponent(source)}`, signal ? { signal } : {});
       if (Array.isArray(data.songs)) pool.push(...data.songs);
-    } catch { /* 这个平台搜不动就当没有候选 */ }
+    } catch { /* 这个平台搜不动就当没有候选（被取消的也一样） */ }
+    if (signal?.aborted) return null;
   }
   return pickBestMusicMatch(item, pool)?.song || null;
 }
 
-async function requestMusicUrlOnce(candidate, source, rejectedSourceIds) {
+async function requestMusicUrlOnce(candidate, source, rejectedSourceIds, signal) {
   const payload = {
     source,
     // 带上此刻生效的档位：网络卡过一次之后本首会用降下来的档，换歌自动回原档
@@ -940,39 +1009,89 @@ async function requestMusicUrlOnce(candidate, source, rejectedSourceIds) {
     },
   };
   if (rejectedSourceIds.length) payload.excludeSourceIds = rejectedSourceIds.slice(0, 12);
-  const data = await api("/api/music-url", { method: "POST", body: JSON.stringify(payload) });
+  const data = await api("/api/music-url", { method: "POST", body: JSON.stringify(payload), ...(signal ? { signal } : {}) });
   if (!data.url) throw new Error(data.error || "音源解析失败");
   return { url: String(data.url), sourceId: String(data.sourceId || ""), previewOnly: Boolean(data.previewOnly) };
 }
 
-async function requestMusicUrl(item, excludedSources, rejectedSourceIds) {
+/**
+ * 解析播放地址：先试原平台；原平台不行就同时去其他平台搜同曲并解析，谁先成功用谁。
+ * 以前一个平台一个平台顺序试，每个失败都白等一次解析超时，一首没源的歌能卡二十多秒才跳过。
+ * `triedSources` 会原地记下试过的平台，换源重试时不把同样的平台再等一遍。
+ */
+async function requestMusicUrl(item, triedSources, rejectedSourceIds) {
   const aliases = { qq: "tx", netease: "wy", kuwo: "kw", kugou: "kg", migu: "mg" };
   const originalSource = aliases[item.sourceKey] || item.sourceKey;
   const autoPopular = item.requesterId === "__popular__";
   const available = ["tx", "wy", "kw", "kg", "mg"];
   const sources = [originalSource, ...available].filter((source, index, values) => source
     && (!autoPopular || source !== "mg")
-    && !excludedSources.has(source)
+    && !triedSources.has(source)
     && values.indexOf(source) === index).slice(0, 5);
   if (!sources.length) throw new Error("音源没有可用平台");
   const errors = [];
-  for (const source of sources) {
+  const attemptSource = async (source, signal) => {
+    triedSources.add(source);
     const isFallback = source !== originalSource;
-    const candidate = isFallback ? await searchFallbackMusic(item, source) : item;
+    const candidate = isFallback ? await searchFallbackMusic(item, source, signal) : item;
+    if (signal?.aborted) { triedSources.delete(source); return null; }
     if (!candidate) {
       if (isFallback) errors.push(`${source}: 没找到原唱版本（同名翻唱不采用）`);
-      continue;
+      return null;
     }
     try {
-      const resolved = await requestMusicUrlOnce(candidate, source, [...rejectedSourceIds]);
+      const resolved = await requestMusicUrlOnce(candidate, source, [...rejectedSourceIds], signal);
       if (!/^(?:https?:\/\/|\/api\/audio\/)/i.test(resolved.url)) throw new Error("音源返回的播放地址无效");
-      if (isFallback) toast(`已换到其他平台：${candidate.title}${candidate.artist ? " · " + candidate.artist : ""}`);
-      return { url: resolved.url, source, sourceId: resolved.sourceId, previewOnly: resolved.previewOnly };
+      return { url: resolved.url, source, sourceId: resolved.sourceId, previewOnly: resolved.previewOnly, candidate, isFallback };
     } catch (error) {
+      if (signal?.aborted) { triedSources.delete(source); return null; }
       errors.push(`${source}: ${error.message}`);
-      if (errors.length === 1 && sources.length > 1) toast("当前平台无法播放，正在自动换源…");
+      return null;
     }
+  };
+  const finish = (hit) => {
+    if (hit.isFallback) toast(`已换到其他平台：${hit.candidate.title}${hit.candidate.artist ? " · " + hit.candidate.artist : ""}`);
+    return { url: hit.url, source: hit.source, sourceId: hit.sourceId, previewOnly: hit.previewOnly };
+  };
+  // 原平台先单独试：能直接解析就不用惊动别的平台
+  const fallbackSources = sources.filter((source) => source !== originalSource);
+  if (sources.includes(originalSource)) {
+    const first = await attemptSource(originalSource);
+    if (first) return finish(first);
+    if (fallbackSources.length) toast("当前平台无法播放，正在自动换源…");
   }
+  if (!fallbackSources.length) {
+    const onlyCover = errors.length > 0 && errors.every((entry) => entry.includes("没找到原唱版本"));
+    throw new Error(onlyCover
+      ? "其他平台只搜到翻唱版本，已跳过这首歌（避免放成翻唱）"
+      : (errors.at(-1) || "所有可用音源都无法播放这首歌"));
+  }
+  // 其余平台同时搜+解析，第一个成功的直接用，其余请求立刻取消
+  const winner = await new Promise((resolve) => {
+    let pending = fallbackSources.length;
+    let settled = false;
+    const controllers = new Map();
+    const done = (hit) => {
+      if (settled) return;
+      if (hit) {
+        settled = true;
+        for (const [source, controller] of controllers) {
+          if (source === hit.source) continue;
+          try { controller.abort(); } catch { /* 已经结束的请求不用管 */ }
+        }
+        resolve(hit);
+        return;
+      }
+      pending -= 1;
+      if (pending <= 0) { settled = true; resolve(null); }
+    };
+    for (const source of fallbackSources) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      if (controller) controllers.set(source, controller);
+      attemptSource(source, controller?.signal).then(done, () => done(null));
+    }
+  });
+  if (winner) return finish(winner);
   const onlyCover = errors.length > 0 && errors.every((entry) => entry.includes("没找到原唱版本"));
   throw new Error(onlyCover
     ? "其他平台只搜到翻唱版本，已跳过这首歌（避免放成翻唱）"
@@ -997,27 +1116,49 @@ function waitForAudioMetadata(timeoutMs = 8000) {
 }
 
 async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
-  const excludedSources = new Set(previewRejectedSources);
+  // triedSources：本次已经试过（失败或播不了）的平台，以及历史上只给试听的平台
+  const triedSources = new Set(previewRejectedSources);
   const rejectedSourceIds = new Set();
   let previewRetries = 0;
+  let tries = 0;
   let directUrl = !forceResolve && item.audioUrl ? String(item.audioUrl) : "";
   let bestPreview = null;
-  while (excludedSources.size < 5) {
+  // 每一轮要么返回、要么把某个平台/音源记进 triedSources 或 rejectedSourceIds，轮数有限
+  for (;;) {
     let resolved;
     try {
       resolved = directUrl
         ? { url: directUrl, source: String(item.sourceKey || "direct"), sourceId: "", previewOnly: false }
-        : await requestMusicUrl(item, excludedSources, rejectedSourceIds);
+        : await requestMusicUrl(item, triedSources, rejectedSourceIds);
     } catch (error) {
-      if (excludedSources.size && bestPreview) break;
-      if (excludedSources.size) throw new Error("其他平台也没有找到可播放的完整版本，已跳过这首歌", { cause: error });
+      if (tries && bestPreview) break;
+      if (tries) throw new Error("其他平台也没有找到可播放的完整版本，已跳过这首歌", { cause: error });
       throw error;
     }
     directUrl = "";
     if (itemKey(state?.playback?.current) !== loadingKey) return false;
+    tries += 1;
     audio.src = resolved.url;
     audio.load();
-    await waitForAudioMetadata();
+    try {
+      await waitForAudioMetadata();
+    } catch (metadataError) {
+      if (itemKey(state?.playback?.current) !== loadingKey) return false;
+      // 服务端已校验过一次，走到这里说明直链中途失效或格式浏览器不认：
+      // 不要直接判整首失败——排除这个音源脚本/平台，继续换下一个再试
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      if (resolved.sourceId) rejectedSourceIds.add(resolved.sourceId);
+      triedSources.add(resolved.source);
+      if (tries >= 4) {
+        if (bestPreview) break;
+        throw metadataError;
+      }
+      toast(`《${item.title}》这个音源给的地址放不了，正在换一个音源…`);
+      continue;
+    }
+    if (itemKey(state?.playback?.current) !== loadingKey) return false;
     if (!isPreviewOnly(audio.duration, item)) {
       activeResolvedSource = resolved.source;
       return true;
@@ -1036,7 +1177,7 @@ async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
       toast(`《${item.title}》这个音源只给了 ${previewSeconds} 秒试听，正在换一个音源找完整版…`);
       continue;
     }
-    excludedSources.add(resolved.source);
+    triedSources.add(resolved.source);
     previewRejectedSources.add(resolved.source);
     toast(`《${item.title}》这个平台只给了 ${previewSeconds} 秒试听，正在换源找完整版…`);
   }
@@ -1052,6 +1193,7 @@ async function loadVerifiedMusicSource(item, loadingKey, forceResolve) {
 }
 
 /* ---------- 播放状态上报 / 失败恢复 ---------- */
+let lastStatusSentAt = 0;
 async function sendPlaybackStatus(status, seekEcho) {
   if (!isHost) return;
   try {
@@ -1065,6 +1207,7 @@ async function sendPlaybackStatus(status, seekEcho) {
         ...(seekEcho ? { seekEcho } : {}),
       }),
     });
+    lastStatusSentAt = Date.now();
   } catch { /* 网络抖动不应打断听歌 */ }
 }
 function autoplayWasBlocked(error) {
@@ -1151,13 +1294,23 @@ async function loadHostPlayback(item, forceResolve = false) {
     await audio.play();
   } catch (error) {
     if (itemKey(state?.playback?.current) !== loadingKey) return;
+    // 用户在缓冲/起播过程中点了暂停或切了歌，play() 会以 AbortError 拒绝 —— 不是播放失败
+    if (error?.name === "AbortError") return;
     console.warn("[一起听·影院版] 播放失败", item?.title || "", error?.message || error);
     if (autoplayWasBlocked(error)) { await failCurrentPlayback(item, error); return; }
     if (item.type === "music" && item.sourceKey !== "local" && item.audioUrl && !forceResolve
       && await retryCurrentPlayback(item, "原播放地址失效，正在自动换源…")) return;
-    if (!sourceReady && !item.audioUrl) {
-      // 一首音源都没导入：给一句明确提示，别每首都弹
+    // 只有「音源检查已完成且明确没有音源」才算没导入；检查还在路上时按普通失败处理，走自动跳过
+    const sourceRevision = Number(state?.sourceRevision) || 0;
+    const sourceConfirmedMissing = sourceCheckedRevision === sourceRevision && !sourceReady;
+    if (item.type === "music" && item.sourceKey !== "local" && !item.audioUrl && sourceConfirmedMissing) {
+      // 确认一首音源都没导入：停在当前这首并提示，别把队列里的歌一路全跳完。
+      // 音源上传后 sourceRevision 变化 → markSourceReady 会重试当前这首。
       toast("还没有导入音源：请在控制室「音源库」里上传 LX 音源脚本");
+      await api("/api/playback/status", {
+        method: "POST", body: JSON.stringify({ status: "error", position: 0, duration: 0 }),
+      }).catch(() => {});
+      return;
     }
     await failCurrentPlayback(item, error);
   }
@@ -1288,10 +1441,6 @@ function renderCover(item) {
   const cover = coverUrlFor(item) || fallback;
   const html = `<img src="${escapeHtml(cover)}" alt="${escapeHtml(item?.title || "")}" decoding="async" onerror="this.src='${fallback}';this.onerror=null">`;
   $("#cover").innerHTML = html;
-  const dockCover = $("#dockCover");
-  if (dockCover) dockCover.innerHTML = html;
-  // 动态背景的模糊幕布跟着当前曲目封面走
-  renderStage(item);
 }
 
 /* ============================================================
@@ -1310,7 +1459,9 @@ const PLATFORM_TABS = [
   { key: "kw", label: "酷我" },
   { key: "mg", label: "咪咕" },
 ];
-const HEART_PATH = "M12 20.2 4.9 13.1a4.5 4.5 0 0 1 6.35-6.38L12 7.5l.75-.78a4.5 4.5 0 0 1 6.35 6.38z";
+/* r68：换成标准心形（Feather / Lucide 同款轮廓），左右对称、底部收尖居中；
+   旧路径右侧弧线略歪，小尺寸实心时看着像缺了一角。 */
+const HEART_PATH = "M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z";
 /* 榜单分类的中文名，只用于「共 N 个官方榜单 · 热歌 22 / 新歌 5 / 飙升 4」这行说明 */
 const CHART_CATEGORY_LABELS = { hot: "热歌", new: "新歌", rising: "飙升" };
 let platformFilter = "all";
@@ -1331,7 +1482,7 @@ const songCache = new Map();
 const LIBRARY_SLOTS = {
   [FAV_PLAYLISTS_KEY]: "fav-playlists",
   [LIKED_SONGS_KEY]: "liked",
-  [ADDED_PLAYLISTS_KEY]: "added",
+  [ADDED_PLAYLISTS_KEY]: "added-playlists",
 };
 let libraryRevision = 0;
 let libraryLoaded = false;
@@ -1356,14 +1507,40 @@ function writeStore(key, value) {
   persistLocal(key, value);
   const slot = LIBRARY_SLOTS[key];
   if (!slot) return;
+  // 服务端每条统一存成 { key, name?, platform?, savedAt, item } 信封，而本地是扁平记录：
+  // 收藏歌单 / 导入的歌单在写入前把整条记录放进 item，否则服务端 normalizeEntry 会把整条丢掉。
+  const items = slot === "liked" ? value : value.map((record) => ({
+    key: record.key,
+    name: record.name,
+    platform: record.platform,
+    savedAt: record.savedAt || record.addedAt || Date.now(),
+    item: record,
+  }));
   // 一次操作里可能连着写两遍（收藏后又刷新列表），合并成一次 PUT
   clearTimeout(libraryTimers.get(slot));
   libraryTimers.set(slot, setTimeout(() => {
     libraryTimers.delete(slot);
-    api(`/api/library/${slot}`, { method: "PUT", body: JSON.stringify({ items: value }) })
+    api(`/api/library/${slot}`, { method: "PUT", body: JSON.stringify({ items }) })
       .then((snapshot) => applyLibrarySnapshot(snapshot, true))
       .catch((error) => toast(`收藏同步失败：${error.message}`));
   }, 350));
+}
+
+/** 把服务端快照里的收藏歌单 / 导入的歌单信封拆回本地扁平记录（歌单曲目、封面等字段都在 item 里）。 */
+function unwrapPlaylistRecords(list) {
+  return (Array.isArray(list) ? list : []).flatMap((entry) => {
+    if (!entry || !entry.key) return [];
+    const record = entry.item && typeof entry.item === "object" && !Array.isArray(entry.item) ? entry.item : {};
+    const name = entry.name || record.name;
+    if (!name) return [];
+    return [{
+      ...record,
+      key: entry.key,
+      name,
+      platform: entry.platform || record.platform || "",
+      savedAt: entry.savedAt || record.savedAt || record.addedAt || Date.now(),
+    }];
+  });
 }
 
 /**
@@ -1375,9 +1552,9 @@ function applyLibrarySnapshot(snapshot, fromSelf = false) {
   const revision = Number(snapshot.revision) || 0;
   if (!fromSelf && revision && revision <= libraryRevision) return;
   libraryRevision = Math.max(libraryRevision, revision);
-  favPlaylists = (Array.isArray(snapshot.favPlaylists) ? snapshot.favPlaylists : []).filter((entry) => entry && entry.key && entry.name);
+  favPlaylists = unwrapPlaylistRecords(snapshot.favPlaylists);
   likedSongs = (Array.isArray(snapshot.liked) ? snapshot.liked : []).filter((entry) => entry && entry.key && entry.item);
-  addedPlaylists = (Array.isArray(snapshot.addedPlaylists) ? snapshot.addedPlaylists : []).filter((entry) => entry && entry.key && entry.name);
+  addedPlaylists = unwrapPlaylistRecords(snapshot.addedPlaylists);
   userLists = Array.isArray(snapshot.lists) ? snapshot.lists : [];
   // 镜像回本地：下次启动网络慢时首帧也有内容可画
   persistLocal(FAV_PLAYLISTS_KEY, favPlaylists);
@@ -1400,10 +1577,32 @@ let likedSongs = readStore(LIKED_SONGS_KEY).filter((entry) => entry && entry.key
 let addedPlaylists = readStore(ADDED_PLAYLISTS_KEY).filter((entry) => entry && entry.key && entry.name);
 let favAddBusy = false;
 
+/* v58：行内 SVG 图标集（24 网格、1.6 线宽、圆头圆角，和顶栏 / 浮层同一套线条语言）。
+   替代 ✕ ♪ ♫ 💬 ↓ ▶ ❐ ⤒ ⊞ ✎ ! ? 这些字形：字形在不同系统字体里大小、基线不一致，
+   💬 还会随系统变成彩色 emoji。尺寸由 CSS 的 .ico（1em）决定。 */
+function icoSvg(body) {
+  return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+const ICONS = {
+  x: icoSvg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  play: icoSvg('<path d="M8 5.4v13.2L19 12z" fill="currentColor" stroke="none"/>'),
+  plus: icoSvg('<path d="M12 5v14M5 12h14"/>'),
+  next: icoSvg('<path d="M5 5.5v13l9.5-6.5z" fill="currentColor" stroke="none"/><path d="M18 5.5v13"/>'),
+  top: icoSvg('<path d="M12 19.5V7M6.5 12.5 12 7l5.5 5.5M5 4.5h14"/>'),
+  save: icoSvg('<rect x="4" y="4" width="16" height="16" rx="3.2"/><path d="M12 8.5v7M8.5 12h7"/>'),
+  download: icoSvg('<path d="M12 4.5V15m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/>'),
+  copy: icoSvg('<rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M15 9V6.2A2.2 2.2 0 0 0 12.8 4H6.2A2.2 2.2 0 0 0 4 6.2v6.6A2.2 2.2 0 0 0 6.2 15H9"/>'),
+  note: icoSvg('<path d="M20 11.3a7.4 7.4 0 0 1-10.8 6.6L4.5 19.5l1.4-4.5A7.4 7.4 0 1 1 20 11.3z"/>'),
+  music: icoSvg('<path d="M9 18V6.2l10-2v11.6"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15.8" r="2.5"/>'),
+  edit: icoSvg('<path d="M4.5 19.5h4L19 9l-4-4L4.5 15.5v4z"/><path d="M13.5 6.5l4 4"/>'),
+  alert: icoSvg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6v5.6M12 16.4v.2"/>'),
+  help: icoSvg('<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2 1-1.2 1.9M12 16.5v.2"/>'),
+};
+
 function heartSvg(on) {
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${HEART_PATH}" ${
     on ? 'fill="currentColor" stroke="currentColor" stroke-width="1.2"' : 'fill="none" stroke="currentColor" stroke-width="1.8"'
-  } stroke-linejoin="round"/></svg>`;
+  } stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 function platformKeyOf(item) { return String(item?.platform || item?.sourceKey || "").toLowerCase(); }
 function platformNameOf(key) {
@@ -1546,7 +1745,7 @@ function removeAddedPlaylist(key) {
 }
 function renderAddedPlaylists(body) {
   if (!addedPlaylists.length) {
-    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">＋</span>
+    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">${ICONS.plus}</span>
       <b>还没有自己加的歌单</b>
       <span>把网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕 的歌单分享链接粘到上面，点「添加歌单」就会存到这里</span></div>`;
     return;
@@ -1709,7 +1908,7 @@ function renderFavorites() {
 }
 function renderFavPlaylists(body) {
   if (!favPlaylists.length) {
-    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">♡</span>
+    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">${heartSvg(false)}</span>
       <b>还没有收藏的歌单</b>
       <span>在首页「歌单 / 排行榜」里点歌单卡右上角的 ♥，就会收进这里</span></div>`;
     return;
@@ -1742,7 +1941,7 @@ function askConfirm({ title, detail = "", okText = "确定", danger = false }) {
     layer.innerHTML = `
       <div class="quit-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="quit-head">
-          <span class="quit-badge" aria-hidden="true">${danger ? "!" : "?"}</span>
+          <span class="quit-badge" aria-hidden="true">${danger ? ICONS.alert : ICONS.help}</span>
           <h3 class="quit-title">${escapeHtml(title)}</h3>
         </div>
         ${detail ? `<p class="confirm-detail">${escapeHtml(detail)}</p>` : ""}
@@ -1774,7 +1973,7 @@ function askInput({ title, value = "", placeholder = "", okText = "确定" }) {
     layer.innerHTML = `
       <div class="quit-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="quit-head">
-          <span class="quit-badge" aria-hidden="true">✎</span>
+          <span class="quit-badge" aria-hidden="true">${ICONS.edit}</span>
           <h3 class="quit-title">${escapeHtml(title)}</h3>
         </div>
         <form class="quit-form" data-form>
@@ -1813,7 +2012,7 @@ function renderUserListGrid(body) {
     </form>`;
   if (!userLists.length) {
     body.innerHTML = `${head}${createForm}
-      <div class="fav-empty"><span class="fav-empty-ico">♫</span>
+      <div class="fav-empty"><span class="fav-empty-ico">${ICONS.music}</span>
         <b>还没有自建歌单</b>
         <span>起个名字回车就能建一个，之后在歌单详情里右键歌曲点「存入当前歌单」往里放</span></div>`;
     return;
@@ -1828,7 +2027,7 @@ function renderUserListGrid(body) {
     return `<article class="card pl ul-card" data-user-list="${escapeHtml(list.id)}" role="button" tabindex="0"
         title="打开《${escapeHtml(list.name)}》">
       <div class="pl-art">
-        ${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="ul-note" aria-hidden="true">♫</span>`}
+        ${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="ul-note" aria-hidden="true">${ICONS.music}</span>`}
         <span class="pl-badge">${count} 首</span>
       </div>
       <div class="card-cap"><b>${escapeHtml(list.name)}</b><span>${escapeHtml(caption)}</span></div>
@@ -1929,7 +2128,7 @@ async function removeSongFromUserList(listId, songKey) {
 
 function renderLikedSongs(body) {
   if (!likedSongs.length) {
-    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">♡</span>
+    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">${heartSvg(false)}</span>
       <b>还没有喜欢的音乐</b>
       <span>在歌单详情、排行榜或搜索结果里点一下 ♥，就会收进这里</span></div>`;
     return;
@@ -1940,7 +2139,7 @@ function renderLikedSongs(body) {
     const meta = [item.artist, item.sourceName].filter(Boolean).join(" · ");
     return `<div class="pd-row">
       <em class="pd-rank">${rank + 1}</em>
-      <div class="pd-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : "♪"}</div>
+      <div class="pd-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : ICONS.music}</div>
       <div class="pd-meta"><b>${escapeHtml(item.title || "未知曲目")}</b><span>${escapeHtml(meta)}</span></div>
       <button class="pd-fav on" type="button" data-fav-song="${escapeHtml(entry.key)}" title="取消喜欢" aria-label="取消喜欢">${heartSvg(true)}</button>
       <button class="pd-add" type="button" data-add-liked="${escapeHtml(entry.key)}">＋ 点这首</button>
@@ -1966,14 +2165,29 @@ let lastPlaylistKey = "";
 let communityData = null;
 let communityCards = [];
 let communityImportBusy = false;
+// 首屏歌单是否已经拉过一轮（成功或最终失败）：「还没拉」和「拉过但为空」要显示不同占位
+let playlistsLoaded = false;
 
+let playlistLoadRetries = 0;
+let playlistLoadRetryTimer = 0;
 async function loadPlaylists(force = false) {
+  clearTimeout(playlistLoadRetryTimer);
   try {
     communityData = await api(`/api/community/playlists${force ? "?refresh=1" : ""}`);
     if (Number.isFinite(communityData?.batch)) communityBatch = communityData.batch;
+    playlistLoadRetries = 0;
   } catch {
+    // 首屏偶发网络抖动（刚开机、代理还没起好）静默重试两次，别让主页停在
+    // 「歌单暂时没读到」等用户手动点重试。手动「换一批」失败则直接展示空态。
+    if (!force && playlistLoadRetries < 2) {
+      playlistLoadRetries += 1;
+      playlistLoadRetryTimer = setTimeout(() => { void loadPlaylists(false); }, 900 * playlistLoadRetries);
+      return;
+    }
+    playlistLoadRetries = 0;
     communityData = null;
   }
+  playlistsLoaded = true;
   communityCards = Array.isArray(communityData?.playlists) ? communityData.playlists : [];
   lastPlaylistKey = "";              // 换一批后即使 key 相同也要重绘
   renderPlaylists(true);
@@ -2046,7 +2260,8 @@ function playlistCardMarkup(item, index, chartStyle = false) {
   const badge = "";
   const desc = String(item.description || "").trim();
   const heartBtn = `<button class="pl-fav${fav ? " on" : ""}" type="button" data-fav-playlist="${escapeHtml(item.key)}" title="${fav ? "取消收藏" : "收藏这张歌单"}" aria-label="${fav ? "取消收藏" : "收藏这张歌单"}">${heartSvg(fav)}</button>`;
-  const importBtn = `<button class="pl-import" type="button" data-import-community="${escapeHtml(item.key)}" title="导入队列" aria-label="导入队列"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5 19 12 8 18.5z"/></svg></button>`;
+  // r68：播放三角换成圆角三角形（描边圆角 + 居中），比旧尖角三角更像标准播放键
+  const importBtn = `<button class="pl-import" type="button" data-import-community="${escapeHtml(item.key)}" title="导入队列" aria-label="导入队列"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.6 5.6 19 12 8.6 18.4z" fill="currentColor" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/></svg></button>`;
   const img = `<img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async" onerror="this.src='${fallback}';this.onerror=null">`;
   if (chartStyle) {
     // CeruMusic 式：封面铺满、文字压在封面左下角
@@ -2094,6 +2309,14 @@ function renderPlaylists(force = false) {
   syncPlatformChips();
   if (!shown.length) {
     const allEmpty = !discoverCards().length;
+    // 首帧 renderState 会先画一次歌单区，这时 /api/community/playlists 还没回来：
+    // 显示「正在读取…」而不是「歌单暂时没读到」，避免开首页时闪一下错误态。
+    if (allEmpty && (chartStyle ? !chartLoaded : !playlistsLoaded)) {
+      cards.innerHTML = `<div class="card pl empty-card" aria-busy="true">
+        <div class="card-cap"><b>${chartStyle ? "正在读取排行榜…" : "正在读取歌单…"}</b><span>马上就好</span></div></div>`;
+      $("#queueMeta").textContent = chartStyle ? "官方榜单正在加载" : "歌单正在加载";
+      return;
+    }
     cards.innerHTML = `<div class="card pl empty-card" data-empty="1" role="button" tabindex="0">
       <div class="card-cap"><b>${allEmpty
         ? (chartStyle ? "排行榜还没抓到" : "歌单暂时没读到")
@@ -2282,9 +2505,9 @@ function renderPlaylistDetail() {
     const liked = isLikedSong(key);
     return `<div class="pd-row${isUserList ? " is-userlist" : ""}" data-detail-rank="${rank}" data-song-key="${escapeHtml(key)}">
       <em class="pd-rank">${rank + 1}</em>
-      <div class="pd-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : "♪"}</div>
+      <div class="pd-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : ICONS.music}</div>
       <div class="pd-meta"><b>${escapeHtml(title)}</b><span>${escapeHtml(artist)}</span></div>
-      ${isUserList && key ? `<button class="pd-fav pd-remove" type="button" data-remove-song="${escapeHtml(key)}" title="从这个歌单移出" aria-label="从这个歌单移出">✕</button>` : ""}
+      ${isUserList && key ? `<button class="pd-fav pd-remove" type="button" data-remove-song="${escapeHtml(key)}" title="从这个歌单移出" aria-label="从这个歌单移出">${ICONS.x}</button>` : ""}
       ${key ? `<button class="pd-fav${liked ? " on" : ""}" type="button" data-fav-song="${escapeHtml(key)}" title="${liked ? "取消喜欢" : "喜欢这首歌"}" aria-label="${liked ? "取消喜欢" : "喜欢这首歌"}">${heartSvg(liked)}</button>` : "<span></span>"}
       <button class="pd-add" type="button" data-add-detail="${rank}">＋ 点这首</button>
     </div>`;
@@ -2600,20 +2823,15 @@ function toggleVolumePop(force) {
   }
 }
 
-/** 歌词外观：把当前档位画到分段控件、下拉与取色器上 */
+/** 歌词外观：把当前档位画到分段控件、开关、下拉与取色器上 */
 function renderFluxStyleSettings() {
   $$("#setLyricSize button").forEach((button) => {
     button.classList.toggle("on", button.dataset.size === fluxStyle.size);
   });
-  $$("#setLyricTrack button").forEach((button) => {
-    button.classList.toggle("on", button.dataset.track === fluxStyle.track);
-  });
-  $$("#setLyricGlow button").forEach((button) => {
-    button.classList.toggle("on", button.dataset.glow === fluxStyle.glow);
-  });
-  $$("#setLyricDim button").forEach((button) => {
-    button.classList.toggle("on", button.dataset.dim === fluxStyle.dim);
-  });
+  // r71：底栏回到单行，只留「弹性滚动」一个开关（行距/位置/放大/模糊/隐藏已唱在单行底栏里
+  // 没有意义，已从设置面板撤掉；存档里的旧字段由 normalizeFluxStyle 继续兜着）
+  const springInput = $("#setLyricSpring");
+  if (springInput) springInput.checked = Boolean(fluxStyle.spring);
   const fontSelect = $("#setLyricFont");
   if (fontSelect) fontSelect.value = fluxStyle.font;
   const colorInput = $("#setLyricColor");
@@ -2750,7 +2968,7 @@ function renderDownloadHead(item, subText) {
   const cover = coverUrlFor(item);
   $("#dlCover").innerHTML = cover
     ? `<img src="${escapeHtml(cover)}" alt="" onerror="this.remove()">`
-    : "♪";
+    : ICONS.music;
   $("#dlSongTitle").textContent = item?.title || "—";
   $("#dlSongMeta").textContent = subText || [item?.artist, item?.sourceName].filter(Boolean).join(" · ") || "—";
   $("#dlDir").textContent = `下载到 ${state?.downloadDir || "系统下载文件夹"}`;
@@ -2810,7 +3028,7 @@ async function downloadSong(quality, card) {
   const buttons = $$("#dlQualities .q-card");
   buttons.forEach((button) => button.classList.add("busy"));
   const bar = card?.querySelector(".q-bar");
-  if (bar) bar.style.width = "55%";
+  if (bar) bar.style.transform = "scaleX(.55)";
   // 只保留一张高亮卡：点谁就是谁
   buttons.forEach((button) => button.classList.remove("on"));
   card?.classList.add("on");
@@ -2819,11 +3037,11 @@ async function downloadSong(quality, card) {
       method: "POST",
       body: JSON.stringify({ item: downloadItem, quality }),
     });
-    if (bar) bar.style.width = "100%";
+    if (bar) bar.style.transform = "scaleX(1)";
     toast(`已下载《${downloadItem.title}》 · ${data.sizeText} → ${data.fileName}`);
     toast(`已存到 ${data.downloadDir}`);
   } catch (error) {
-    if (bar) bar.style.width = "0";
+    if (bar) bar.style.transform = "scaleX(0)";
     card?.classList.remove("on");
     toast(error.message || "下载失败");
   } finally {
@@ -2878,11 +3096,16 @@ function renderQueueList() {
   // 拖动过程中别重建 DOM：SSE 每来一帧就把正在拖的行抽走，手会「掉」。
   // v32：按下就冻结（不再等超过阈值才 active），避免按下瞬间被 SSE 抽走。
   if (queueDragState) return;
-  const key = queue.map((item) => `${item.queueId}:${itemKey(item)}:${item.pinned}`).join("|");
+  const key = queue.map((item) => `${item.queueId}:${itemKey(item)}:${item.pinned}:${item.note || ""}`).join("|");
   if (key === lastQueueListKey) return;
   lastQueueListKey = key;
   $("#queueTitle").textContent = `房间队列 · ${queue.length} 首`;
   $("#queueSub").textContent = state?.allowEnqueue ? "所有人都可以点歌" : "仅管理员可以点歌";
+  const clearButton = $("#btnClearQueue");
+  if (clearButton) {
+    clearButton.classList.toggle("hidden", !(isHost || role === "admin"));
+    clearButton.disabled = !queue.length;
+  }
   if (!queue.length) {
     $("#queueList").innerHTML = '<div class="empty">队列还是空的，去「搜索」点一首歌吧</div>';
     return;
@@ -2890,11 +3113,19 @@ function renderQueueList() {
   const canReorder = isHost || role === "admin";
   // 超长队列一次渲染上百行 DOM + 封面会拖慢低配机，先出首屏 80 行。
   const visibleQueue = queue.length > 80 ? queue.slice(0, 80) : queue;
-  $("#queueList").innerHTML = visibleQueue.map((item, index) => {
+  const sigs = visibleQueue.map((item) => `${item.queueId}:${itemKey(item)}:${item.pinned}:${item.note || ""}`);
+  const list = $("#queueList");
+  // v54：只有顺序变化、行内容一致时才原位重排；内容或集合变化仍整表渲染。
+  if (reorderQueueRowsInPlace(list, sigs)) return;
+  list.innerHTML = visibleQueue.map((item, index) => {
     const art = coverUrlFor(item);
-    return `<div class="queue-row${canReorder ? " is-draggable" : ""}" data-queue-row="${escapeHtml(String(item.queueId))}">
-      <div class="r-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" onerror="this.remove()">` : "♪"}</div>
-      <div class="r-main"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.artist || "未知歌手")} · ${escapeHtml(item.requesterName || "点播")}</span></div>
+    // v58：主机/管理员的行可聚焦，Enter / 空格 等同双击「移到队首」（键盘可达，不只能拖）
+    const rowA11y = canReorder
+      ? ` role="button" tabindex="0" aria-label="移到队首：${escapeHtml(item.title || "")}"`
+      : "";
+    return `<div class="queue-row${canReorder ? " is-draggable" : ""}" data-queue-row="${escapeHtml(String(item.queueId))}" data-row-key="${escapeHtml(sigs[index])}"${rowA11y}>
+      <div class="r-thumb">${art ? `<img src="${escapeHtml(art)}" alt="" onerror="this.remove()">` : ICONS.music}</div>
+      <div class="r-main"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.artist || "未知歌手")} · ${escapeHtml(item.requesterName || "点播")}</span>${item.note ? `<span class="r-note">${ICONS.note} ${escapeHtml(item.note)}</span>` : ""}</div>
       <span class="r-src">${escapeHtml(item.sourceName || item.sourceKey || "音乐")}</span>
       <button class="list-btn ghost" data-download-queue="${escapeHtml(String(item.queueId))}">下载</button>
       <button class="list-btn ghost" data-remove-queue="${escapeHtml(String(item.queueId))}">移除</button>
@@ -2940,28 +3171,57 @@ function commitQueueOrder() {
 }
 
 /* ── FLIP：让被占位符挤开的行从旧位置滑到新位置 ─────────────────────
-   先把所有行的旧 top 读齐 → 改 DOM → 再读齐新 top → 统一写反向上移量，
-   最后加过渡类归零。一帧内读写各自成批，不会逐行触发 layout。 */
+   先把所有行的「当前视觉位置」读齐 → 清掉上一轮过渡 → 改 DOM →
+   读齐新位置 → 统一写反向上移量 → 下一帧加过渡类归零。
+   连续快速跨槽位移动时，起点取上一轮动画的当前实际位置，不会跳变。 */
 let queueShiftTimer = 0;
+const QUEUE_SHIFT_MS = 200;
 function flipQueueRows(rows, mutate) {
   if (!rows.length) { mutate(); return; }
   const before = rows.map((row) => row.getBoundingClientRect().top);
+  rows.forEach((row) => {
+    row.classList.remove("is-shifting");
+    row.style.transform = "";
+  });
   mutate();
   const after = rows.map((row) => row.getBoundingClientRect().top);
+  const moved = [];
   rows.forEach((row, index) => {
-    row.classList.remove("is-shifting");
     const delta = before[index] - after[index];
     if (Math.abs(delta) < 0.5) return;
-    row.style.transform = `translateY(${delta}px)`;
+    row.style.transform = `translate3d(0, ${delta}px, 0)`;
+    moved.push(row);
   });
-  void $("#queueList").offsetHeight; // 强制一次 reflow，让起始位移生效
-  rows.forEach((row) => {
-    if (!row.style.transform) return;
+  if (!moved.length) return;
+  void $("#queueList").offsetHeight; // 批量读齐后一次 reflow，让起始位移生效
+  moved.forEach((row) => {
     row.classList.add("is-shifting");
     row.style.transform = "";
   });
   clearTimeout(queueShiftTimer);
-  queueShiftTimer = setTimeout(() => rows.forEach((row) => row.classList.remove("is-shifting")), 200);
+  queueShiftTimer = setTimeout(() => rows.forEach((row) => row.classList.remove("is-shifting")), QUEUE_SHIFT_MS + 40);
+}
+
+/** v54：同一批行且内容签名一致时，只用 FLIP 调整顺序，避免整表 innerHTML
+ *  重建冲掉按压高亮与正在进行的过渡；内容或集合变化返回 false 交给调用方重建。 */
+function reorderQueueRowsInPlace(list, wantSigs) {
+  if (!list) return false;
+  const rows = $$("#queueList .queue-row");
+  if (rows.length !== wantSigs.length) return false;
+  if (rows.some((row) => row.dataset.rowKey == null)) return false;
+  const byKey = new Map(rows.map((row) => [row.dataset.rowKey, row]));
+  if (wantSigs.some((sig) => !byKey.has(sig))) return false;
+  let changed = false;
+  for (let i = 0; i < wantSigs.length; i += 1) {
+    if (rows[i].dataset.rowKey !== wantSigs[i]) { changed = true; break; }
+  }
+  if (!changed) return true;
+  flipQueueRows(rows, () => {
+    wantSigs.forEach((sig) => list.appendChild(byKey.get(sig)));
+    const more = list.querySelector(".queue-more");
+    if (more) list.appendChild(more);
+  });
+  return true;
 }
 
 /** 占位符当前处在第几个槽位（只看非拖动行，0-based） */
@@ -3035,6 +3295,8 @@ function bindQueueDrag() {
       drag.row.style.width = `${rect.width}px`;
       drag.row.style.left = `${rect.left}px`;
       drag.row.style.top = `${rect.top}px`;
+      drag.row.classList.remove("is-shifting");
+      drag.row.style.transform = "";
       drag.row.classList.add("is-dragging");
       document.body.classList.add("is-queue-dragging");
       drag.active = true;
@@ -3053,11 +3315,20 @@ function bindQueueDrag() {
     if (!drag.active) return; // 只是单击/双击，交给 click / dblclick 处理
     document.body.classList.remove("is-queue-dragging");
     const { row, placeholder } = drag;
-    row.classList.remove("is-dragging");
+    // 松手前记下拖行的视觉位置，替换回文档流后从该位置滑入目标槽位
+    const visuallyAt = row.getBoundingClientRect().top;
+    row.classList.remove("is-dragging", "is-shifting");
     row.style.width = row.style.left = row.style.top = row.style.transform = "";
     if (placeholder?.parentNode) placeholder.replaceWith(row);
-    clearTimeout(queueShiftTimer);
-    $$("#queueList .queue-row").forEach((node) => node.classList.remove("is-shifting"));
+    const landedAt = row.getBoundingClientRect().top;
+    const dropDelta = visuallyAt - landedAt;
+    if (Math.abs(dropDelta) >= 0.5) {
+      row.style.transform = `translate3d(0, ${dropDelta}px, 0)`;
+      void list.offsetHeight;
+      row.classList.add("is-shifting");
+      row.style.transform = "";
+      setTimeout(() => row.classList.remove("is-shifting"), QUEUE_SHIFT_MS + 40);
+    }
     commitQueueOrder();
   };
   list.addEventListener("pointerup", finish);
@@ -3203,6 +3474,14 @@ function lyricMetrics() {
   };
 }
 
+/** r70 · 旧版轨道（回退歌词 / 无歌词版式 / 占位微光）的挂载点。
+ *  #lyricsView 里现在是「#amllStage + #lyricsFallback」两层：AMLL 接管时只隐藏
+ *  fallback，绝不能再往 #lyricsView 上 replaceChildren / innerHTML —— 那会把舞台
+ *  一起删掉。旧 HTML 缓存里没有 #lyricsFallback 时退回 #lyricsView。 */
+function lyricFallbackHost() {
+  return $("#lyricsFallback") || $("#lyricsView");
+}
+
 function lyricTrackReset() {
   lyricTrack.key = "";
   lyricTrack.track = null;
@@ -3220,6 +3499,7 @@ function lyricTrackBuild(key) {
   lyricTrack.active = -1;
   const view = $("#lyricsView");
   if (!view) return;
+  amllDeactivate();       // 回退轨道出场：摘掉 AMLL 舞台（调试预览 / 引擎失败兜底走这里）
   setNoSongView(false);   // 回到歌词轨道，恢复底栏上下渐隐
   // 显示用的行表就是原始歌词行（署名行按它们自己的节奏走，见 lyrics.js 的 CREDIT_DWELL）
   lyricTrack.lines = lyricLines;
@@ -3237,7 +3517,7 @@ function lyricTrackBuild(key) {
     return row;
   });
   lyricTrack.track = track;
-  view.replaceChildren(track);
+  lyricFallbackHost().replaceChildren(track);
 }
 
 /* ---------- 逐字流光 ---------- */
@@ -3565,9 +3845,11 @@ function updateTransRail(line, index = -1, opts = {}) {
     rail.classList.remove("show");
     transRailState.timer = setTimeout(() => {
       textEl.textContent = next;
+      // 先挂 show 再量：show 会把 translateX(9px) 归零，量出来的矩形才不会被
+      // 那 9px 的入场偏移推出轨道（窄窗/大字号下会误判成放不下而白缩一级）
+      rail.classList.add("show");
       // 换字之后先量一遍：长句在这个轨道里放不下就自动缩字号，别让它被裁掉
       try { fitTransRail(); } catch { /* 极端情况下量不到，保持原字号 */ }
-      rail.classList.add("show");
     }, 260);
     return;
   }
@@ -3588,6 +3870,8 @@ function updateTransRail(line, index = -1, opts = {}) {
       textEl.textContent = opts.blessing;
       textEl.style.removeProperty("font-size");
       rail.classList.add("is-blessing", "show");
+      // r71：寄语长短不定，同样走单列自适应（太长就缩字号，最小字号仍放不下再底部渐隐）
+      try { fitTransRail(); } catch { /* 量不到就保持 22px 默认字号 */ }
     }
     return;
   }
@@ -3601,6 +3885,7 @@ function updateTransRail(line, index = -1, opts = {}) {
       textEl.textContent = RAIL_MOTTO;
       textEl.style.removeProperty("font-size");
       rail.classList.add("is-motto", "show");
+      try { fitTransRail(); } catch { /* 量不到就保持 20px 默认字号 */ }
     }
     return;
   }
@@ -3651,7 +3936,8 @@ function railBlessingKick(current) {
 function railWantsBlessing(current) {
   if (!current || current.type !== "music") return false;
   if (looksInstrumental(current.title)) return true;
-  const lines = lyricTrack.lines || lyricLines;
+  // r70：AMLL 模式下 lyricTrack.lines 可能是上一首旧版轨道留下的，统一以当前 lyricLines 为准
+  const lines = lyricLines.length ? lyricLines : (lyricTrack.lines || []);
   if (!lines.length) return true;
   return !lines.some((l) => String(l?.trans || "").trim());
 }
@@ -3670,8 +3956,8 @@ function railOpts() {
 function railBlessingRefresh() {
   const current = state?.playback?.current;
   if (!current || current.type !== "music") return;
-  const lines = lyricTrack.lines || lyricLines;
-  const at = Math.max(0, lyricTrack.active);
+  const lines = amllState.active ? lyricLines : (lyricTrack.lines || lyricLines);
+  const at = Math.max(0, amllState.active ? amllState.lineIndex : lyricTrack.active);
   updateTransRail(lines[at] || null, at, railOpts());
 }
 
@@ -3877,11 +4163,46 @@ function paintFlux(position) {
   }
 }
 
-/** 播放位置：本机有音源就用 audio，否则按 startedAt 外推。 */
+/** 播放位置：本机有音源就用 audio，否则按 startedAt 外推。
+ *
+ *  Chromium 的 audio.currentTime 播放时大约 4Hz 才刷新一次（每次跳 ~0.25 秒）。
+ *  逐字流光和歌词换句如果每帧直接读它，画面就会按 4 帧/秒一格一格往前蹦 ——
+ *  用户感觉「歌词不流畅」很大一部分来自这里。现在以真实的 currentTime 为锚，
+ *  两次刷新之间用 performance.now() 平滑外推；真实值更新时只做小幅校正，
+ *  只有拖动/重播这种 >0.45 秒的跳变才直接重新对锚。
+ *  暂停、拖动中、还没缓冲好时一律回落到真实 currentTime，不凭空往前跑。 */
+const smoothClock = { audioTime: -1, at: 0, base: 0, playing: false };
 function playbackPosition() {
-  let position = Number(audio.currentTime) || 0;
-  if (!audio.currentSrc && state?.playback?.status === "playing" && state?.playback?.startedAt) {
-    position = Math.max(position, (Date.now() - state.playback.startedAt) / 1000);
+  if (audio.currentSrc) {
+    const t = Number(audio.currentTime) || 0;
+    const now = performance.now();
+    if (audio.paused || audio.seeking || audio.readyState < 2) {
+      smoothClock.audioTime = t;
+      smoothClock.at = now;
+      smoothClock.base = t;
+      smoothClock.playing = false;
+      return t;
+    }
+    if (!smoothClock.playing || smoothClock.audioTime < 0 || Math.abs(t - smoothClock.audioTime) > 0.0005) {
+      const elapsed = smoothClock.playing ? Math.min(0.6, Math.max(0, (now - smoothClock.at) / 1000)) : 0;
+      const expected = smoothClock.base + elapsed;
+      if (!smoothClock.playing || smoothClock.audioTime < 0 || Math.abs(t - expected) > 0.45) {
+        smoothClock.base = t;
+      } else {
+        smoothClock.base = expected + (t - expected) * 0.25;
+      }
+      smoothClock.audioTime = t;
+      smoothClock.at = now;
+      smoothClock.playing = true;
+    }
+    let position = smoothClock.base + Math.min(0.6, Math.max(0, (now - smoothClock.at) / 1000));
+    const duration = Number(audio.duration);
+    if (Number.isFinite(duration) && duration > 0) position = Math.min(position, duration);
+    return Math.max(0, position);
+  }
+  let position = 0;
+  if (state?.playback?.status === "playing" && state?.playback?.startedAt) {
+    position = Math.max(0, (Date.now() - state.playback.startedAt) / 1000);
   }
   return position;
 }
@@ -3924,6 +4245,8 @@ function setLyricOffset(seconds) {
   if (current) {
     lyricTrack.active = -1;
     renderLyricTrack(lyricPosition(), current);
+    // r70：AMLL 模式下偏移变化是一次时间跳变，用 seeking 语义让弹簧直接落位
+    if (amllState.active) amllSnapTo(lyricPosition());
   }
   return true;
 }
@@ -3934,6 +4257,402 @@ function lyricPosition() {
   const position = playbackPosition();
   if (!offset) return position;
   return Math.max(0, position - offset);
+}
+
+/* ============================================================
+   r70 · AMLL 逐字歌词控制器（流光歌词 1:1 移植自 YAQMC / AMLL 0.5.2）
+   ------------------------------------------------------------
+   引擎：lan/public/vendor/amll/amll-core.bundle.mjs（DomLyricPlayer，随仓库 vendor）。
+   时间轴：fluxTick 每帧把「播放位置 - 歌词偏移」换算成毫秒喂给 setCurrentTime，
+   再调 update(deltaMs) 推进弹簧；换句 / 滚动 / 逐字跳动 / 缩放 / 模糊全部由
+   AMLL 官方 DomLyricPlayer 自己算，这里不重复实现任何动画。
+   回退：引擎加载失败 → amllState.mod=false，renderLyricTrack 自动走旧版流光；
+        无歌词 / 待机 / 歌词加载中 → 摘掉 .is-amll，走 #lyricsFallback 版式。
+   ============================================================ */
+const AMLL_BUNDLE_URL = "./vendor/amll/amll-core.bundle.mjs";
+
+function amllReducedMotion() {
+  try { return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true; } catch { return false; }
+}
+
+/** 动态加载引擎（只加载一次；失败返回 null 并永久回退旧版） */
+function amllEnsureLoading() {
+  if (amllState.mod) return Promise.resolve(amllState.mod);
+  if (amllState.mod === false) return Promise.resolve(null);
+  if (amllState.loading) return amllState.loading;
+  amllState.loading = import(`${AMLL_BUNDLE_URL}?v=${APP_BUILD}`)
+    .then((mod) => {
+      amllState.mod = mod && typeof mod.LyricPlayer === "function" ? mod : false;
+      return amllState.mod || null;
+    })
+    .catch((error) => {
+      amllState.mod = false;
+      console.warn("[amll] 逐字歌词引擎加载失败，回退旧版流光", error);
+      return null;
+    })
+    .then((mod) => {
+      amllState.loading = null;
+      // 引擎到位时可能已经有同步歌词在等了：立刻重走一遍底栏渲染，让 AMLL 接管
+      if (mod && lyricLines.length && state?.playback?.current && !fluxPreview) {
+        try { renderPlaybackProgress(); } catch { /* 下一帧 rAF / 1Hz 巡检还会再试 */ }
+      }
+      return mod;
+    });
+  return amllState.loading;
+}
+
+/** 把当前 lyricLines 转成 AMLL 的 LyricLine[]（毫秒；同时返回 AMLL 下标 → 原始下标）。
+ *  译文不在这里显示：一起听的约定是译文只走右缘翻译竖轨（避免同一句译文出现两遍），
+ *  translatedLyric 留空，竖轨由 amllSyncRail() 跟随当前句。 */
+function buildAmllLines(lines) {
+  const out = [];
+  const sources = [];
+  const list = Array.isArray(lines) ? lines : [];
+  for (let index = 0; index < list.length; index += 1) {
+    const line = list[index];
+    if (!line) continue;
+    const text = String(line.text || "");
+    if (!text.trim()) continue;
+    const startMs = Math.max(0, Math.round((Number(line.time) || 0) * 1000));
+    let endMs = Math.round((Number(line.end) || 0) * 1000);
+    if (!(endMs > startMs)) endMs = startMs + 4000;
+    const words = [];
+    if (Array.isArray(line.words) && line.words.length) {
+      for (const word of line.words) {
+        const seg = String((word && word.text) || "");
+        if (!seg) continue;
+        let ws = Math.round((Number(word.start) || 0) * 1000);
+        let we = Math.round((Number(word.end) || 0) * 1000);
+        if (!Number.isFinite(ws) || ws < 0) ws = startMs;
+        if (!Number.isFinite(we) || we < ws) we = ws;
+        words.push({ startTime: ws, endTime: we, word: seg });
+      }
+    }
+    if (!words.length) {
+      // 署名行 / 没有逐字时间轴的行：整行当一个词，扫光按行时长走完
+      words.push({ startTime: startMs, endTime: endMs, word: text });
+    }
+    // 行内字时间必须单调不减，否则 AMLL 的逐字遮罩会算反
+    let cursor = 0;
+    for (const word of words) {
+      if (word.startTime < cursor) word.startTime = cursor;
+      if (word.endTime < word.startTime) word.endTime = word.startTime;
+      cursor = word.endTime;
+    }
+    const lastWordEnd = words[words.length - 1].endTime;
+    if (lastWordEnd > endMs) endMs = lastWordEnd;
+    out.push({
+      words,
+      translatedLyric: "",
+      romanLyric: "",
+      startTime: startMs,
+      endTime: endMs,
+      isBG: false,
+      isDuet: false,
+    });
+    sources.push(index);
+  }
+  return { lines: out, sources };
+}
+
+/* r71 · 单行底栏的逐句字号自适应
+   底栏回到 r69 的单行高度（88px / 矮屏 74、64px），只露当前一句、横向排开：
+   AMLL 默认按舞台宽度自动折行 —— 长句一折成两行就把底栏撑爆（第二行被裁掉）。
+   这里和旧版 fitFluxLine 同一套思路：用 canvas 按舞台当前字体量出每句的自然宽度，
+   超过「舞台宽 − 左右内边距」就等比缩字号，只写到该行 wrapper 的内联 font-size 上
+   （行高跟着字号走；AMLL 的 ResizeObserver 看到行变矮会自己重算布局）。
+   没超宽的行不写内联，继续吃 CSS 变量（换字号档位、换字体自动跟着变）。
+   r71 修正：左右内边距除了 wrapper 的 --lyric-line-padding-x（1em），还要算上内层
+   .FmKaba_lyricLine 自己的 .2em padding，否则贴边的长句会被挤得折行。 */
+const AMLL_FIT_PROBE = 100;
+const amllMetrics = { ctx: null, font: "", spacing: null };
+
+function amllTextWidth(text, font, spacingPx) {
+  if (!amllMetrics.ctx) {
+    const canvas = document.createElement("canvas");
+    amllMetrics.ctx = canvas.getContext("2d");
+    if (!amllMetrics.ctx) return 0;
+  }
+  const ctx = amllMetrics.ctx;
+  if (amllMetrics.font !== font) { ctx.font = font; amllMetrics.font = font; }
+  const spacing = `${spacingPx.toFixed(2)}px`;
+  if (amllMetrics.spacing !== spacing && "letterSpacing" in ctx) {
+    ctx.letterSpacing = spacing;
+    amllMetrics.spacing = spacing;
+  }
+  return ctx.measureText(text).width;
+}
+
+/* 每行左右两侧一共占掉多少 em：从已挂载的 wrapper 现量（wrapper padding + 行内层 padding），
+   量不到按 AMLL 宽屏默认值兜底：wrapper 1em + lyricLine .2em = 1.2em */
+function amllSidePaddingEm(groups) {
+  const mounted = groups.find((g) => g && g.element && g.element.parentElement);
+  if (!mounted) return 1.2;
+  const el = mounted.element;
+  const wcss = getComputedStyle(el);
+  const wfont = Number.parseFloat(wcss.fontSize) || 0;
+  if (!(wfont > 0)) return 1.2;
+  let pad = Number.parseFloat(wcss.paddingLeft) || 0;
+  const lineEl = el.querySelector(".FmKaba_lyricLine") || el.firstElementChild;
+  if (lineEl) pad += Number.parseFloat(getComputedStyle(lineEl).paddingLeft) || 0;
+  const em = pad / wfont;
+  return Number.isFinite(em) && em >= 0 ? em : 1.2;
+}
+
+function amllFitLines() {
+  const player = amllState.player;
+  const stage = amllState.stage || $("#amllStage");
+  if (!player || !stage) return;
+  const lines = amllState.built;
+  const groups = player.currentLyricGroups;
+  if (!Array.isArray(lines) || !Array.isArray(groups) || !groups.length) return;
+  const stageW = stage.clientWidth;
+  if (stageW < 40) return;
+  const playerEl = typeof player.getElement === "function" ? player.getElement() : null;
+  if (!playerEl) return;
+  const css = getComputedStyle(playerEl);
+  const base = Number.parseFloat(css.fontSize) || 0;
+  if (!(base > 0)) return;
+  const font = `${css.fontStyle} ${css.fontWeight} ${AMLL_FIT_PROBE}px ${css.fontFamily}`;
+  const rawSpacing = css.letterSpacing && css.letterSpacing !== "normal" ? Number.parseFloat(css.letterSpacing) : 0;
+  const spacingEm = Number.isFinite(rawSpacing) ? rawSpacing / base : 0;
+  const padEm = amllSidePaddingEm(groups);
+  // 留 1.5% 余量：每个词是独立的 inline-block（亚像素取整 / 空格字宽与 canvas 略有出入），
+  // 贴着边算会把最后一个词挤到下一行
+  const avail = stageW * 0.985;
+  for (let i = 0; i < groups.length; i += 1) {
+    const group = groups[i];
+    const el = group && group.element;
+    const line = lines[i];
+    if (!el || !line) continue;
+    const text = (line.words || []).map((w) => (w && w.word) || "").join("");
+    if (!text.trim()) { el.style.removeProperty("font-size"); continue; }
+    const natural = amllTextWidth(text, font, spacingEm * AMLL_FIT_PROBE);
+    if (!(natural > 0)) { el.style.removeProperty("font-size"); continue; }
+    // 100px 探针下的自然宽度按字号等比换算；左右 padding 也是 em，一起占宽度
+    const maxSize = avail / (natural / AMLL_FIT_PROBE + padEm * 2);
+    if (maxSize < base - 0.25) {
+      el.style.fontSize = `${Math.max(12, Math.floor(maxSize * 10) / 10).toFixed(1)}px`;
+    } else {
+      el.style.removeProperty("font-size");
+    }
+  }
+}
+
+/** 把外观设置同步到舞台 CSS 变量与 AMLL 播放器（参数对齐 YAQMC LyricsViewport）
+ *  r71：底栏回到单行（88/74/64px）后，「行距 / 当前句位置 / 当前句放大 / 远处模糊 /
+ *  隐藏已唱行」在单行底栏里不是看不出效果、就是把唯一一行顶出可视区（靠上直接裁掉半句），
+ *  所以统一锁成单行最稳的一档：行高 1.16、当前句居中（alignPosition 0.5）、居中锚点；
+ *  设置面板里只留真正有意义的「弹性滚动」「字号」「字体」「颜色」。 */
+function amllApplySettings() {
+  const stage = amllState.stage || $("#amllStage");
+  const reduced = amllReducedMotion();
+  const values = fluxStyleValues();
+  if (stage) {
+    stage.style.setProperty("--lyrics-font-scale", values.size.toFixed(3));
+    stage.style.setProperty("--lyrics-line-height", "1.16");
+    stage.dataset.wordJump = reduced ? "false" : "true";
+  }
+  const player = amllState.player;
+  if (!player) return;
+  const sig = [values.size, Boolean(fluxStyle.spring), reduced].join("|");
+  if (amllState.styleSig !== sig) {
+    amllState.styleSig = sig;
+    try {
+      player.setAlignAnchor("center");
+      player.setAlignPosition(0.5);
+      player.setEnableSpring(fluxStyle.spring !== false && !reduced);
+      player.setEnableScale(true);
+      player.setEnableBlur(true);
+      player.setHidePassedLines(false);
+      player.setWordFadeWidth(0.5);
+      player.setMaskObsceneWords("");
+    } catch (error) {
+      console.warn("[amll] 应用歌词外观失败", error);
+    }
+  }
+  // 字号档位 / 字体 / 舞台宽度任何一个变了，都要重算每行的单行自适应字号再重排
+  try {
+    amllFitLines();
+    player.calcLayout(true);
+  } catch (error) {
+    console.warn("[amll] 重排歌词失败", error);
+  }
+}
+
+function amllIsPlaying() {
+  if (audio.currentSrc) return !audio.paused && !audio.ended;
+  return state?.playback?.status === "playing";
+}
+
+/** 点歌词行：跳到该句（主机 / 允许拖动进度时），否则复制歌词（与旧版双击行为一致） */
+function amllSeekLine(sourceIndex) {
+  const line = Number.isInteger(sourceIndex) ? lyricLines[sourceIndex] : null;
+  if (!line) return;
+  const text = String(line.text || "").trim();
+  const time = Number(line.time);
+  if (isHost || state?.allowSeek) {
+    if (Number.isFinite(time)) {
+      void api("/api/playback/seek", { method: "POST", body: JSON.stringify({ position: time }) })
+        .then(() => toast("已跳到这句")).catch(() => ctxCopyText(text, "已复制歌词"));
+      return;
+    }
+  }
+  ctxCopyText(text, "已复制歌词");
+}
+
+function onAmllLineClick(event) {
+  amllSeekLine(amllState.sources?.[event.lineIndex]);
+}
+
+function onAmllLineContextMenu(event) {
+  const source = amllState.sources?.[event.lineIndex];
+  const line = Number.isInteger(source) ? lyricLines[source] : null;
+  if (!line) return;
+  event.preventDefault();
+  openSongCtx(event.clientX, event.clientY, {
+    origin: "lyric",
+    lineText: String(line.text || "").trim(),
+    lineTime: Number(line.time),
+    item: { title: String(line.text || "").trim() },
+  });
+}
+
+/** 建播放器（只建一次）：挂到 #amllStage，绑行点击 / 右键 */
+function amllEnsurePlayer() {
+  const stage = $("#amllStage");
+  const mod = amllState.mod;
+  if (!stage || !mod || typeof mod.LyricPlayer !== "function") return null;
+  if (amllState.player && amllState.stage === stage) return amllState.player;
+  try {
+    const player = new mod.LyricPlayer();
+    const el = player.getElement();
+    el.classList.add("amll-stage__player");
+    stage.replaceChildren(el);
+    // AMLL 在构造函数里就读 element 的计算字号（那时还没挂进 DOM，只能读到 16px 默认值），
+    // 挂上后同步成舞台真实字号（只影响间奏圆点尺寸，布局每行自己按 CSS 字号算）
+    try {
+      const px = Number.parseFloat(getComputedStyle(el).fontSize);
+      if (Number.isFinite(px) && px > 0) player._baseFontSize = px;
+    } catch { /* 私有字段拿不到就维持原值 */ }
+    player.addEventListener("line-click", onAmllLineClick);
+    player.addEventListener("line-contextmenu", onAmllLineContextMenu);
+    amllState.player = player;
+    amllState.stage = stage;
+    amllState.key = "";
+    amllState.lines = null;
+    amllState.built = null;
+    amllState.sources = null;
+    amllState.lineIndex = -1;
+    amllState.lastTime = -1;
+    amllState.lastTick = 0;
+    amllState.playing = null;
+    amllState.seeking = false;
+    amllState.styleSig = "";
+    amllApplySettings();
+    return player;
+  } catch (error) {
+    console.warn("[amll] 播放器初始化失败，回退旧版流光", error);
+    amllState.player = null;
+    return null;
+  }
+}
+
+/** 右缘翻译竖轨：AMLL 模式下译文仍只走竖轨，跟随当前句切换（有译文句显示译文，否则寄语/铭文） */
+function amllSyncRail(position) {
+  const lines = lyricLines;
+  if (!lines.length) { updateTransRail(null, -1, railOpts()); return; }
+  let active = window.YiqiLyrics?.activeLineIndex?.(lines, position, LYRIC_LINE_TOLERANCE) ?? -1;
+  if (active < 0) active = 0;
+  if (active === amllState.lineIndex) return;
+  amllState.lineIndex = active;
+  updateTransRail(lines[active] || null, active, railOpts());
+}
+
+/** 进入 AMLL 模式：挂 .is-amll、按需 setLyricLines、同步右缘翻译竖轨 */
+function amllActivate(key, position, current) {
+  const player = amllEnsurePlayer();
+  const view = $("#lyricsView");
+  if (!player || !view) return false;
+  view.classList.add("is-amll");
+  setNoSongView(false);
+  setFluxing(false);
+  amllState.active = true;
+  if (amllState.key !== key || amllState.lines !== lyricLines) {
+    const built = buildAmllLines(lyricLines);
+    amllState.key = key;
+    amllState.lines = lyricLines;
+    amllState.built = built.lines;
+    amllState.sources = built.sources;
+    amllState.lineIndex = -1;
+    amllState.lastTime = -1;
+    amllState.playing = null;
+    amllState.seeking = false;
+    amllApplySettings();
+    const timeMs = Math.max(0, Math.round(position * 1000));
+    try {
+      // setLyricLines 内部会 setCurrentTime(t, true) + calcLayout(true) + update(0)
+      player.setLyricLines(built.lines, timeMs);
+      // r71：逐句量宽、超宽句收字号（单行不折行），写在内联样式上等 ResizeObserver 重排
+      amllFitLines();
+    } catch (error) {
+      console.warn("[amll] 载入歌词失败", error);
+    }
+    amllState.lastTime = timeMs;
+  }
+  amllSyncRail(position);
+  return true;
+}
+
+/** 退出 AMLL 模式：摘 .is-amll，暂停播放器，作废当前歌词缓存（下次重新 setLyricLines） */
+function amllDeactivate() {
+  if (!amllState.active) return;
+  amllState.active = false;
+  amllState.key = "";
+  amllState.lines = null;
+  amllState.lineIndex = -1;
+  amllState.playing = null;
+  amllState.lastTime = -1;
+  $("#lyricsView")?.classList.remove("is-amll");
+  try { amllState.player?.pause?.(); } catch { /* 播放器可能还没建好 */ }
+}
+
+/** 时间跳变（歌词偏移 / 拖进度）：用 seeking 语义让 AMLL 直接落位，不甩弹簧 */
+function amllSnapTo(position) {
+  const player = amllState.player;
+  if (!amllState.active || !player) return;
+  const timeMs = Math.max(0, Math.round(position * 1000));
+  amllState.lastTime = timeMs;
+  amllState.seeking = false;
+  try {
+    player.setCurrentTime(timeMs, true);
+    player.calcLayout(true);
+    player.update(0);
+  } catch { /* 忽略单次跳转失败，下一帧会重新对时 */ }
+}
+
+/** 每帧喂时间：先同步播放/暂停，再 setCurrentTime + update(deltaMs) 推进弹簧 */
+function amllTick(position) {
+  const st = amllState;
+  const player = st.player;
+  if (!player) return;
+  const now = performance.now();
+  const delta = st.lastTick ? Math.min(100, Math.max(0, now - st.lastTick)) : 16;
+  st.lastTick = now;
+  const playing = amllIsPlaying();
+  if (st.playing !== playing) {
+    st.playing = playing;
+    try { if (playing) player.resume(); else player.pause(); } catch { /* 忽略 */ }
+  }
+  const timeMs = Math.max(0, Math.round(position * 1000));
+  if (st.seeking || timeMs !== st.lastTime) {
+    const seeking = Boolean(st.seeking);
+    st.seeking = false;
+    st.lastTime = timeMs;
+    try { player.setCurrentTime(timeMs, seeking); } catch { /* 忽略 */ }
+  }
+  try { player.update(delta); } catch { /* 忽略 */ }
+  amllSyncRail(position);
 }
 
 // 流光要跟帧走：1Hz 的巡检只能把整句切成 1 秒一跳，光是一段一段亮的，
@@ -3948,6 +4667,12 @@ function fluxTick() {
   // 逐字流光和整句换行必须共用同一条时间轴，
   // 所以偏移在这里统一吃掉，下游 paintFlux / renderLyricTrack 拿到的就是对齐后的位置。
   const pos = Math.max(0, playbackPosition() - lyricOffset());
+
+  // r70 · AMLL 接管底栏：每帧只喂时间和帧间隔，换句 / 滚动 / 逐字跳动由 AMLL 自己算
+  if (amllState.active && amllState.player) {
+    amllTick(pos);
+    return;
+  }
 
   // 换句必须跟帧走。以前只有 1Hz 的 renderPlaybackProgress 会发现「该翻到下一句了」，
   // 于是新句最多晚 1 秒才出现，补上来的那一瞬字是整句蹦出来的——看着就是卡了一下。
@@ -3979,12 +4704,13 @@ function renderLyricTrack(position, current) {
 
   // 没有歌曲：占位
   if (!current) {
+    amllDeactivate();
     if (lyricTrack.fallback !== "empty") {
       lyricTrackReset();
       lyricTrack.fallback = "empty";
       setNoSongView(false);
       // 待机（没歌）时底栏留空：以前那句「♫ 还没有播放的歌曲…」用户明确不要了
-      view.innerHTML = '<div class="lyrics-track is-single" id="lyricsTrack"></div>';
+      lyricFallbackHost().innerHTML = '<div class="lyrics-track is-single" id="lyricsTrack"></div>';
       updateTransRail(null);
     }
     return;
@@ -3992,8 +4718,14 @@ function renderLyricTrack(position, current) {
 
   const key = `${itemKey(current)}`;
 
-  // 有歌词：滚动轨道
+  // 有歌词：r70 起优先交给 AMLL 逐字引擎（YAQMC 同款逐字跳动 + 弹簧滚动）
   if (lyricLines.length) {
+    if (amllState.mod) {
+      if (amllActivate(key, position, current)) return;
+    } else if (amllState.mod !== false) {
+      void amllEnsureLoading();   // 首次加载引擎；加载完会自己重走一遍这里
+    }
+    // 引擎加载中 / 加载失败：旧版滚动轨道 + 流光兜底（保证任何情况下都有歌词看）
     if (lyricTrack.key !== key || !lyricTrack.track) lyricTrackBuild(key);
     const shown = lyricTrack.lines || lyricLines;
     let active = window.YiqiLyrics?.activeLineIndex?.(shown, position, LYRIC_LINE_TOLERANCE) ?? -1;
@@ -4022,6 +4754,7 @@ function renderLyricTrack(position, current) {
   }
 
   // 暂无同步歌词：v31 歌名流光版式（不要每帧重建）
+  amllDeactivate();   // 歌词还没到 / 确实没词：先退出 AMLL 舞台，让回退轨道可见
   setFluxing(false);
   // 歌词还在路上：给一条呼吸的占位微光，别先甩「无歌词」再跳回去
   const pending = lyricPendingKey && lyricPendingKey === itemKey(current);
@@ -4053,12 +4786,13 @@ function looksInstrumental(title) {
 function buildLyricPendingLayout() {
   const view = $("#lyricsView");
   if (!view) return;
+  amllDeactivate();   // 回退版式要露出来：调试预览 / 真实无词路径都先退出 AMLL 舞台
   setNoSongView(false);
   const track = document.createElement("div");
   track.className = "lyrics-track is-single is-pending";
   track.id = "lyricsTrack";
   track.innerHTML = '<div class="lyric-row is-active"><span class="lyric-line lyric-wait"><i class="wait-bar"></i><i class="wait-bar"></i><i class="wait-bar"></i></span></div>';
-  view.replaceChildren(track);
+  lyricFallbackHost().replaceChildren(track);
 }
 
 /** nosong 版式时摘掉底栏上下渐隐（否则按钮/时间被淡掉一半）。 */
@@ -4071,12 +4805,15 @@ let noSongWave = { heights: [], cut: -1 };
 function buildNoSongLayout(current) {
   const view = $("#lyricsView");
   if (!view) return;
+  amllDeactivate();   // 回退版式要露出来：调试预览 / 真实无词路径都先退出 AMLL 舞台
   setNoSongView(true);
   const title = String(current?.title || "未知曲目");
   const artist = String(current?.artist || "");
   const album = String(current?.album || "").trim();
   const who = String(current?.requesterName || "").trim();
-  const sub = [artist, album ? `《${album}》` : "", who ? `${who} 点播` : ""].filter(Boolean).join(" · ");
+  const noteText = String(current?.note || "").trim();
+  const subLead = [artist, album ? `《${album}》` : "", who ? `${who} 点播` : ""].filter(Boolean).map(escapeHtml).join(" · ");
+  const subHtml = [subLead, noteText ? `${ICONS.note} ${escapeHtml(noteText)}` : ""].filter(Boolean).join(" · ");
   const instrumental = looksInstrumental(title);
   const track = document.createElement("div");
   track.className = "lyrics-track is-nosong";
@@ -4084,14 +4821,14 @@ function buildNoSongLayout(current) {
   track.innerHTML = `
     <div class="nosong-main">
       <div class="nosong-title">${escapeHtml(title)}</div>
-      <div class="nosong-sub">${escapeHtml(sub) || (instrumental ? "" : "暂无同步歌词")}</div>
-      ${instrumental ? '<div class="nosong-hint">♪ 纯音乐 · 请欣赏</div>' : ""}
+      <div class="nosong-sub">${subHtml || (instrumental ? "" : "暂无同步歌词")}</div>
+      ${instrumental ? `<div class="nosong-hint">${ICONS.music} 纯音乐 · 请欣赏</div>` : ""}
     </div>
     <div class="nosong-wave" aria-hidden="true"></div>
     <div class="nosong-time" id="nosongTime">00:00</div>
     <button type="button" class="nosong-find" id="btnFindLyrics">找一下歌词</button>
     <button type="button" class="nosong-find" id="btnUploadLyrics">上传歌词</button>`;
-  view.replaceChildren(track);
+  lyricFallbackHost().replaceChildren(track);
 
   // 假波形：几组正弦叠加出固定包络，seed 自歌名+歌手——同首歌每次形状一致
   const waveEl = track.querySelector(".nosong-wave");
@@ -4141,39 +4878,256 @@ function tickNoSongWave() {
   if (timeEl) timeEl.textContent = `${fmtTime(position)} / ${duration ? fmtTime(duration) : "--:--"}`;
 }
 
-/** 「找一下歌词」：本源没词时让服务端去其他音源搜同名歌借词。 */
-let findLyricsBusy = false;
-async function findLyricsFor(item) {
-  if (!item || findLyricsBusy) return;
-  findLyricsBusy = true;
-  const button = $("#btnFindLyrics");
-  if (button) { button.disabled = true; button.textContent = "正在搜词…"; }
-  const key = itemKey(item);
-  try {
-    const data = await api("/api/lyrics", { method: "POST", body: JSON.stringify({ item, forceSearch: true }) });
-    if (lyricItemKey !== key) return;   // 已经切歌了，结果作废
-    const parsed = window.YiqiLyrics.parse({
-      lyric: data.lyric || "", tlyric: data.tlyric || "",
-      yrc: data.yrc || "", ytlrc: data.ytlrc || "",
-      title: item.title || "", translationEnabled: data.translationEnabled !== false,
-    });
-    lyricLines = parsed.lines || [];
-    if (lyricLines.length) {
-      toast("找到歌词了");
-      lyricTrackReset();
-      renderPlaybackProgress();
-    } else {
-      toast("别的音源也没有，这首可能真是纯音乐");
-    }
-  } catch {
-    toast("歌词搜索失败，稍后再试试");
-  } finally {
-    findLyricsBusy = false;
-    // 成功路径已经重建了底栏；失败/没找到时按钮还挂着，恢复可点
-    const again = $("#btnFindLyrics");
-    if (again) { again.disabled = false; again.textContent = "找一下歌词"; }
+/* ── r79 · 自定义歌词来源标签 + 「删除歌词」──────────────────────────
+   上传的 / 搜索结果里挑的歌词都存在服务端 custom_lyrics，优先级高于音源自带。
+   以前只有「上传」没有回头路：搜到错的歌词（Live / 伴奏 / 同名不同歌）只能将错就错。
+   现在生效时歌词区右上角显示来源 +「删除歌词」，删掉后回到音源自带的词（没有就回到无歌词版式）。 */
+
+let lyricCustomBarSig = "";
+
+function renderLyricCustomBar() {
+  const bar = $("#lyricCustomBar");
+  if (!bar) return;
+  const active = Boolean(lyricCustom) && lyricLines.length > 0;
+  const origin = active ? String(lyricCustom.origin || "").trim() : "";
+  const kindLabel = active && lyricCustom.kind === "search" ? "搜索选用" : "自定义歌词";
+  const noteText = active ? (origin ? `${kindLabel} · ${origin}` : kindLabel) : "";
+  const sig = `${active ? 1 : 0}|${noteText}|${deleteLyricBusy ? 1 : 0}`;
+  if (sig === lyricCustomBarSig) return;
+  lyricCustomBarSig = sig;
+  bar.classList.toggle("hidden", !active);
+  if (!active) return;
+  const note = $("#lyricCustomNote");
+  if (note) {
+    note.textContent = noteText;
+    note.title = origin ? `当前歌词来自：${origin}` : "当前使用的是自定义歌词";
+  }
+  const del = $("#btnDeleteLyrics");
+  if (del) {
+    del.disabled = Boolean(deleteLyricBusy);
+    del.textContent = deleteLyricBusy ? "正在删除…" : "删除歌词";
   }
 }
+
+/** 删除当前这首歌的自定义歌词 → 重新拉一遍歌词（音源自带的 / 没有就是无歌词版式）。 */
+async function deleteCustomLyrics() {
+  const item = state?.playback?.current;
+  if (!item || item.type !== "music" || deleteLyricBusy) return;
+  deleteLyricBusy = true;
+  renderLyricCustomBar();
+  const key = itemKey(item);
+  try {
+    await api("/api/lyrics/custom", { method: "DELETE", body: JSON.stringify({ item }) });
+    if (lyricItemKey === key) {
+      lyricCustom = null;
+      lyricLines = [];
+      lyricTrackReset();
+      renderLyricCustomBar();
+      renderPlaybackProgress();
+      await loadLyrics(item, key);
+    }
+    toast("歌词已删除，已恢复音源自带的歌词");
+  } catch (error) {
+    toast(error.message || "删除歌词失败，稍后再试试");
+  } finally {
+    deleteLyricBusy = false;
+    renderLyricCustomBar();
+  }
+}
+
+/* ── r79 · 「找一下歌词」：先列出各平台的候选，用户点了才用 ─────────────
+   以前：POST /api/lyrics forceSearch → 服务端跨源借第一份词直接套上，版本错了只能将错就错。
+   现在：打开 lyricSearchLayer，POST /api/lyrics/search 拿回候选（平台 / 歌名 / 歌手 /
+   专辑 / 时长 / 首句预览 + 与原曲的匹配标签），点「用这份」才 POST /api/lyrics/custom
+   （kind:"search"，带 origin 来源说明）存下来并立即生效；用错了点「删除歌词」。 */
+const lyricSearch = { open: false, busy: false, seq: 0, item: null, results: [], lastFocus: null };
+
+function lyricSearchOpen(item) {
+  const layer = $("#lyricSearchLayer");
+  if (!layer || !item) return;
+  lyricSearch.open = true;
+  lyricSearch.item = item;
+  lyricSearch.results = [];
+  lyricSearch.lastFocus = document.activeElement;
+  const sub = $("#lyricSearchSub");
+  if (sub) {
+    sub.textContent = `《${item.title || "未知曲目"}》${item.artist ? ` · ${item.artist}` : ""} —— 各平台同名歌词，挑一份和原曲对得上的`;
+  }
+  layer.classList.remove("hidden");
+  syncOverlayState();
+  void lyricSearchRun();
+  requestAnimationFrame(() => $("#lyricSearchClose")?.focus?.({ preventScroll: true }));
+}
+
+function lyricSearchClose() {
+  const layer = $("#lyricSearchLayer");
+  if (!layer || !lyricSearch.open) return;
+  lyricSearch.open = false;
+  lyricSearch.seq += 1;   // 作废在途请求
+  lyricSearch.busy = false;
+  layer.classList.add("hidden");
+  syncOverlayState();
+  try { lyricSearch.lastFocus?.focus?.({ preventScroll: true }); } catch {}
+}
+
+function renderLyricSearchResults() {
+  const list = $("#lyricSearchList");
+  if (!list) return;
+  if (lyricSearch.busy) {
+    list.innerHTML = `<div class="ls-empty">正在各个平台搜歌词…</div>`;
+    return;
+  }
+  const results = lyricSearch.results || [];
+  if (!results.length) {
+    list.innerHTML = `<div class="ls-empty">各平台都没搜到带时间轴的歌词，这首可能是纯音乐。<br>可以点「重新搜索」再试一次，或者手动「上传歌词」。</div>`;
+    return;
+  }
+  list.innerHTML = results.map((entry, index) => {
+    const tags = [];
+    tags.push(entry.sameTitle ? `<span class="ls-tag ok">同名</span>` : `<span class="ls-tag">歌名相近</span>`);
+    if (entry.artistMatched) tags.push(`<span class="ls-tag ok">歌手对得上</span>`);
+    else if (entry.artist) tags.push(`<span class="ls-tag">歌手不同</span>`);
+    if (Number.isFinite(entry.durationDiff)) {
+      const diff = Math.round(Number(entry.durationDiff));
+      if (Math.abs(diff) <= 2) tags.push(`<span class="ls-tag ok">时长一致</span>`);
+      else tags.push(`<span class="ls-tag">${diff > 0 ? "比原曲长" : "比原曲短"} ${Math.abs(diff)} 秒</span>`);
+    }
+    if (entry.differentVersion) tags.push(`<span class="ls-tag warn">疑似不同版本</span>`);
+    const duration = entry.durationSeconds ? fmtTime(entry.durationSeconds) : (entry.duration || "");
+    const meta = [entry.artist || "未知歌手", entry.album ? `《${entry.album}》` : "", duration]
+      .filter(Boolean).map(escapeHtml).join(" · ");
+    return `<div class="ls-row">
+      <div class="ls-main">
+        <div class="ls-title-line"><span class="ls-title">${escapeHtml(entry.title || "未知歌曲")}</span><span class="ls-src">${escapeHtml(entry.sourceName || entry.sourceKey || "")}</span></div>
+        <div class="ls-meta">${meta}</div>
+        <div class="ls-tags">${tags.join("")}</div>
+        ${entry.preview ? `<div class="ls-preview">${escapeHtml(entry.preview)}</div>` : ""}
+      </div>
+      <button type="button" class="primary ls-use" data-ls-use="${index}">用这份</button>
+    </div>`;
+  }).join("");
+}
+
+async function lyricSearchRun() {
+  const item = lyricSearch.item;
+  if (!item) return;
+  if (lyricSearch.busy) return;
+  const seq = ++lyricSearch.seq;
+  lyricSearch.busy = true;
+  lyricSearch.results = [];
+  renderLyricSearchResults();
+  try {
+    const data = await api("/api/lyrics/search", { method: "POST", body: JSON.stringify({ item }) });
+    if (seq !== lyricSearch.seq || !lyricSearch.open) return;
+    lyricSearch.results = Array.isArray(data.results) ? data.results : [];
+  } catch (error) {
+    if (seq !== lyricSearch.seq || !lyricSearch.open) return;
+    lyricSearch.results = [];
+    toast(error.message || "歌词搜索失败，稍后再试试");
+  } finally {
+    if (seq === lyricSearch.seq) {
+      lyricSearch.busy = false;
+      renderLyricSearchResults();
+    }
+  }
+}
+
+let lyricUseBusy = false;
+
+/** 点了「用这份」：把选中的歌词存成自定义歌词（kind:"search"）并立刻切到它。 */
+async function lyricSearchUse(index) {
+  const entry = lyricSearch.results?.[index];
+  const item = lyricSearch.item;
+  if (!entry || !item || lyricUseBusy) return;
+  lyricUseBusy = true;
+  const buttons = $$("#lyricSearchList [data-ls-use]");
+  buttons.forEach((btn) => {
+    if (Number(btn.dataset.lsUse) === index) btn.textContent = "正在保存…";
+    btn.disabled = true;
+  });
+  const origin = [entry.sourceName || "", `${entry.title || item.title || ""}${entry.artist ? ` - ${entry.artist}` : ""}`]
+    .filter(Boolean).join(" · ");
+  try {
+    const saved = await api("/api/lyrics/custom", {
+      method: "POST",
+      body: JSON.stringify({
+        item,
+        lyric: entry.lyric || "",
+        tlyric: entry.tlyric || "",
+        yrc: entry.yrc || "",
+        ytlrc: entry.ytlrc || "",
+        kind: "search",
+        origin,
+      }),
+    });
+    if (lyricItemKey !== itemKey(item)) {
+      toast("已经切歌了，这份歌词没应用");
+      return;
+    }
+    lyricCustom = { kind: "search", origin: saved.customOrigin || origin, uploader: saved.customUploader || "" };
+    const parsed = window.YiqiLyrics.parse({
+      lyric: entry.lyric || "", tlyric: entry.tlyric || "",
+      yrc: entry.yrc || "", ytlrc: entry.ytlrc || "",
+      title: item.title || "", translationEnabled: true,
+    });
+    lyricLines = parsed.lines || [];
+    lyricTrackReset();
+    renderLyricCustomBar();
+    renderPlaybackProgress();
+    toast(`已使用「${entry.sourceName || "搜索结果"}」的歌词，用错了可点「删除歌词」`);
+    lyricSearchClose();
+  } catch (error) {
+    toast(error.message || "保存歌词失败，稍后再试试");
+    buttons.forEach((btn) => {
+      if (Number(btn.dataset.lsUse) === index) btn.textContent = "用这份";
+      btn.disabled = false;
+    });
+  } finally {
+    lyricUseBusy = false;
+  }
+}
+
+/** 「找一下歌词」：打开搜索结果浮层（不再搜到就用，由用户挑一份）。 */
+function findLyricsFor(item) {
+  if (!item || item.type !== "music") return;
+  lyricSearchOpen(item);
+}
+
+(function bindLyricSearchUi() {
+  const layer = $("#lyricSearchLayer");
+  if (layer) {
+    $("#lyricSearchClose")?.addEventListener("click", () => lyricSearchClose());
+    $("#lyricSearchCloseBtn")?.addEventListener("click", () => lyricSearchClose());
+    $("#lyricSearchRetry")?.addEventListener("click", () => { if (!lyricSearch.busy) void lyricSearchRun(); });
+    layer.addEventListener("mousedown", (event) => { if (event.target === layer) lyricSearchClose(); });
+    layer.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        lyricSearchClose();
+      }
+    });
+    $("#lyricSearchList")?.addEventListener("click", (event) => {
+      const btn = event.target.closest?.("[data-ls-use]");
+      if (!btn) return;
+      void lyricSearchUse(Number(btn.dataset.lsUse));
+    });
+  }
+  $("#btnDeleteLyrics")?.addEventListener("click", async () => {
+    const item = state?.playback?.current;
+    if (!item || item.type !== "music") return;
+    const origin = String(lyricCustom?.origin || "").trim();
+    const ok = await askConfirm({
+      title: "删除这份歌词？",
+      detail: origin
+        ? `当前用的是「${origin}」的歌词。删掉后会恢复音源自带的歌词；如果音源没有歌词，会回到「找一下歌词」。`
+        : "删掉后会恢复音源自带的歌词；如果音源没有歌词，会回到「找一下歌词」。",
+      okText: "删除歌词",
+      danger: true,
+    });
+    if (ok) void deleteCustomLyrics();
+  });
+})();
 
 /** 「上传歌词」：选一个标准 LRC 文件（网上默认歌词格式），按歌存到服务端。
  *  存库后所有端（TV / 手机）下次放这首歌都直接用它，优先级高于各音源。 */
@@ -4201,13 +5155,15 @@ function pickLyricFile(item) {
       return;
     }
     try {
-      await api("/api/lyrics/custom", { method: "POST", body: JSON.stringify({ item, lyric: text }) });
+      const saved = await api("/api/lyrics/custom", { method: "POST", body: JSON.stringify({ item, lyric: text, kind: "upload" }) });
+      lyricCustom = { kind: "upload", origin: saved?.customOrigin || "", uploader: saved?.customUploader || "" };
       const parsed = window.YiqiLyrics.parse({
         lyric: text, tlyric: "", yrc: "", ytlrc: "",
         title: item.title || "", translationEnabled: true,
       });
       lyricLines = parsed.lines || [];
       lyricTrackReset();
+      renderLyricCustomBar();
       renderPlaybackProgress();
       toast(`《${item.title}》歌词已上传，一共 ${lyricLines.length} 句`);
     } catch (error) {
@@ -4223,24 +5179,64 @@ function pickLyricFile(item) {
 window.addEventListener("resize", () => {
   // 轨道高度跟着窗口变，竖排译文的列数也跟着变（先量，别被下面的 early return 跳过）
   try { fitTransRail(); } catch {}
+  // r71：底栏高度随媒体查询换档（88 / 74 / 64px），AMLL 单行自适应字号要跟着重算
+  if (amllState.active) { try { amllApplySettings(); } catch {} }
   if (!lyricTrack.track) return;
   lyricTrack.active = -999;
   refitFlux();
   renderPlaybackProgress();
 });
 
+// 进度条 / 时间的 4Hz 轻量刷新：1Hz 巡检配 0.25s 的宽度过渡会「走一下停一下」，
+// 这里只改进度条宽度和秒数文字，不碰歌词轨道和锁屏状态。
+let lastProgressLabel = "";
+/* v65：填充用 scaleX（不重排），圆钮位置写 --knob-x（px）走 translate3d。
+   宽度只读不写；窗口 resize 时 renderPlaybackProgress 会重新算一次。 */
+function paintProgressPercent(percent) {
+  const pct = Math.min(100, Math.max(0, Number(percent) || 0));
+  const fill = $("#progressFill");
+  if (fill) fill.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
+  const bar = $("#progress");
+  if (!bar) return;
+  const width = bar.clientWidth || 0;
+  // 圆钮半径 6px：中心夹在 [6, width-6]，0% / 100% 时也不出轨道两端
+  const x = width ? Math.max(6, Math.min(width - 6, (width * pct) / 100)) : 0;
+  bar.style.setProperty("--knob-x", `${x.toFixed(1)}px`);
+}
+function paintProgressBar() {
+  // v58：待机（没有 current）或窗口被遮住/最小化时直接返回，少写 4 次/秒的样式；
+  // 进度条只写 transform（scaleX），不再改 width——播放时每帧重排 752 次/5s 的根源。
+  if (document.hidden) return;
+  const current = state?.playback?.current;
+  if (!current) return;
+  const duration = Number(audio.duration) || Number(state?.playback?.duration) || 0;
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const position = playbackPosition();
+  const percent = safeDuration > 0 ? Math.min(100, Math.max(0, (position / safeDuration) * 100)) : 0;
+  paintProgressPercent(percent);
+  const label = fmtTime(position);
+  if (label !== lastProgressLabel) {
+    lastProgressLabel = label;
+    const nowEl = $("#timeNow");
+    if (nowEl) nowEl.textContent = label;
+  }
+  const totalLabel = safeDuration ? fmtTime(safeDuration) : (current ? fmtTime(parseDurationSeconds(current.duration)) : "00:00");
+  const totalEl = $("#timeTotal");
+  if (totalEl && totalEl.textContent !== totalLabel) totalEl.textContent = totalLabel;
+}
+let lastPlayIconPlaying = null;
 function renderPlaybackProgress() {
   const current = state?.playback?.current;
   const duration = Number(audio.duration) || Number(state?.playback?.duration) || 0;
-  let position = Number(audio.currentTime) || 0;
-  if (!audio.currentSrc && state?.playback?.status === "playing" && state?.playback?.startedAt) {
-    position = Math.max(position, (Date.now() - state.playback.startedAt) / 1000);
-  }
+  const position = playbackPosition();
   const safeDuration = Number.isFinite(duration) ? duration : 0;
-  const percent = safeDuration > 0 ? Math.min(100, (position / safeDuration) * 100) : 0;
-  $("#progressFill").style.width = `${percent}%`;
+  const percent = safeDuration > 0 ? Math.max(0, Math.min(100, (position / safeDuration) * 100)) : 0;
+  paintProgressPercent(percent);
+  const progressBar = $("#progress");
+  if (progressBar) progressBar.classList.toggle("has-track", Boolean(current));
   $("#timeNow").textContent = fmtTime(position);
-  $("#timeTotal").textContent = safeDuration ? fmtTime(safeDuration) : (current ? fmtTime(parseDurationSeconds(current.duration)) : "00:00");
+  const totalText = safeDuration ? fmtTime(safeDuration) : (current ? fmtTime(parseDurationSeconds(current.duration)) : "00:00");
+  $("#timeTotal").textContent = totalText;
   // 系统锁屏 / 音量 OSD 上的进度
   syncMediaPosition(position, safeDuration);
   // 波形条已视觉隐藏（cinema.html:105 带 hidden），每秒遍历 100 个节点纯属浪费。
@@ -4248,13 +5244,18 @@ function renderPlaybackProgress() {
   // 底部歌词：和网页端一致——整首词铺在一条轨道上，换句时轨道平滑上移让当前句居中。
   // 这里传的是带歌词偏移的位置；上面的进度条和锁屏进度仍然用真实时间。
   renderLyricTrack(lyricPosition(), current);
-  // 播放按钮图标
-  const icon = $("#playIcon");
+  // r79 · 自定义歌词来源标签 +「删除歌词」跟着歌词状态走（内部有签名去重，不会反复写 DOM）
+  renderLyricCustomBar();
+  // 播放按钮图标：只有播放/暂停状态真的变了才重写 innerHTML
   const playing = !audio.paused && !manualPause;
-  icon.innerHTML = playing
-    ? '<rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/>'
-    : '<path d="M7 4.5 19 12 7 19.5z"/>';
-  $("#btnPlay").setAttribute("aria-label", playing ? "暂停" : "播放");
+  if (playing !== lastPlayIconPlaying) {
+    lastPlayIconPlaying = playing;
+    const icon = $("#playIcon");
+    icon.innerHTML = playing
+      ? '<rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/>'
+      : '<path d="M7 4.5 19 12 7 19.5z"/>';
+    $("#btnPlay").setAttribute("aria-label", playing ? "暂停" : "播放");
+  }
 }
 
 /* ── 系统媒体控制（MediaSession）──────────────────────────────────
@@ -4400,11 +5401,15 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* 播放主机顶栏头像图标：显示器 + 播放三角，和齿轮同一套 stroke 风格 */
-const HOST_AVATAR_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.2"/><path d="M12 17v4M9 21h6"/><path d="M10.3 8.2v4.6l4-2.3z" fill="currentColor" stroke="none"/></svg>';
+/* 播放主机头像图标（r69.1）：改用「单人头像」细线轮廓（圆头 + 肩线），
+   和月亮 / 齿轮同一套圆头描边、放进 26px 圆环里居中；不再用默认的显示器+播放三角。 */
+const HOST_AVATAR_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M5 20c1.1-3.6 3.8-5.4 7-5.4s5.9 1.8 7 5.4"/></svg>';
 
 function renderState(nextState) {
   if (!nextState) return;
   state = nextState;
+  // 音源增删后 sourceRevision 会变：重新检查是否就绪（没就绪→就绪会重试当前曲目）
+  if ((Number(state.sourceRevision) || 0) !== sourceCheckedRevision) void markSourceReady();
   // 自定义寄语字体：服务端下发的字体 URL 一变就重新注入 @font-face
   applyBlessingFont(state?.aiBlessing?.fontUrl || "");
   // 音量是房间级状态，最终落在主机的 <audio> 上。
@@ -4456,7 +5461,14 @@ function renderState(nextState) {
     $("#trackArtist").textContent = current.artist || "未知歌手";
   } else {
     $("#trackTitle").textContent = "等待播放";
-    $("#trackArtist").textContent = "用下方「菜单」里的搜索点一首歌";
+    $("#trackArtist").textContent = "点「搜索」点一首歌";
+  }
+  // 点歌附言：显示在歌手下方，没填就完全隐藏（不占高度）
+  const trackNoteEl = $("#trackNote");
+  if (trackNoteEl) {
+    const note = current ? String(current.note || "").trim() : "";
+    trackNoteEl.innerHTML = note ? `${ICONS.note} ${escapeHtml(note)}` : "";
+    trackNoteEl.classList.toggle("hidden", !note);
   }
   renderCover(current);
   // AI 寄语：服务端给的是绝对到期时间，这里用 state.serverTime 算剩余，切歌立即撤销
@@ -4494,17 +5506,20 @@ function renderState(nextState) {
   renderPlaybackProgress();
   void applyPendingSeek();
 
-  const nextLyricKey = itemKey(current);
+  // current 可能为 null（服务刚启动时房间是待机状态）：不能直接读 current.type，
+  // 否则首帧 renderState 抛异常会把整条 boot 链打断（SSE、流光 rAF、歌单加载全不启动）。
+  const nextLyricKey = current ? itemKey(current) : "";
   if (nextLyricKey !== lyricItemKey) {
     lyricItemKey = nextLyricKey;
     lyricLines = [];
+    lyricCustom = null;
     // v31：标记「歌词在路上」，底栏先显示呼吸微光而不是「无歌词」版式
-    lyricPendingKey = current.type === "music" ? nextLyricKey : "";
+    lyricPendingKey = current?.type === "music" ? nextLyricKey : "";
     // v11：换歌（含失败自动跳过）时立刻把歌词轨道清掉重建，
     // 否则 loadLyrics 异步返回前底部还挂着上一首的歌词，看起来就是「切歌才正常」。
     lyricTrackReset();
     renderPlaybackProgress();
-    void loadLyrics(current, nextLyricKey);
+    if (current?.type === "music") void loadLyrics(current, nextLyricKey);
   }
 
   // 换歌判定必须带 playbackId：单曲循环 / replay 只换 playbackId 也要重新播
@@ -4534,14 +5549,19 @@ async function loadLyrics(item, expectedKey) {
   try {
     const data = await api("/api/lyrics", { method: "POST", body: JSON.stringify({ item }) });
     if (lyricItemKey !== expectedKey) return;
+    // r79 · 服务端标明这份词是不是自定义的（上传 / 搜索选用）：记下来给「删除歌词」标签用
+    lyricCustom = data.custom
+      ? { kind: data.customKind || "upload", origin: data.customOrigin || "", uploader: data.customUploader || "" }
+      : null;
     const parsed = window.YiqiLyrics.parse({
       lyric: data.lyric || "", tlyric: data.tlyric || "",
       yrc: data.yrc || "", ytlrc: data.ytlrc || "",
       title: item.title || "", translationEnabled: data.translationEnabled !== false,
     });
     lyricLines = parsed.lines || [];
+    renderLyricCustomBar();
     renderPlaybackProgress();
-  } catch { if (lyricItemKey === expectedKey) lyricLines = []; }
+  } catch { if (lyricItemKey === expectedKey) { lyricLines = []; lyricCustom = null; renderLyricCustomBar(); } }
   finally {
     // 无论成功失败，占位微光都可以让位了；失败路径没人主动触发渲染，这里补一次
     if (lyricPendingKey === expectedKey) {
@@ -4575,6 +5595,7 @@ async function loadLyrics(item, expectedKey) {
 const OVERLAY_SELECTORS = [
   "#panelSearch", "#panelChart", "#panelQueue", "#panelPlaza", "#panelPlaylist",
   "#panelSettings", "#panelDownload", "#adminOverlay", "#adminLoginMask", "#quitOverlay",
+  "#lyricSearchLayer",
 ];
 function syncOverlayState() {
   const any = OVERLAY_SELECTORS.some((sel) => {
@@ -4663,7 +5684,7 @@ function renderHistory() {
   const sub = $("#historySub");
   if (sub) sub.textContent = `共 ${recentPlays.length} 首 · 同一首只算一条`;
   if (!recentPlays.length) {
-    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">♫</span>
+    body.innerHTML = `<div class="fav-empty"><span class="fav-empty-ico">${ICONS.music}</span>
       <b>还没有播放记录</b>
       <span>房间里放过一首歌之后，这里就会记下来，下次想重放直接点</span></div>`;
     return;
@@ -4674,7 +5695,7 @@ function renderHistory() {
     const cover = entry.cover ? coverUrlFor({ cover: entry.cover, sourceKey: entry.sourceKey }) : "";
     const art = cover
       ? `<img src="${escapeHtml(cover)}" loading="lazy" alt="" referrerpolicy="no-referrer">`
-      : `<i aria-hidden="true">♪</i>`;
+      : `<i aria-hidden="true">${ICONS.music}</i>`;
     const plays = entry.plays > 1 ? ` · 听过 ${entry.plays} 次` : "";
     const when = relativeTime(entry.playedAt);
     return `<div class="rp-row" data-history-key="${escapeHtml(entry.key)}">
@@ -4692,33 +5713,12 @@ function closePanels() {
   Object.values(PANELS).forEach((panelId) => $(`#${panelId}`).classList.add("hidden"));
   $("#panelSettings").classList.add("hidden");
   $("#panelDownload").classList.add("hidden");
-  $("#quickMenu").classList.add("hidden");
-  $("#tbMenu").setAttribute("aria-expanded", "false");
   hideSearchHistory();
   activePanel = "";
   $$("#nav .pill").forEach((pill) => {
     pill.classList.toggle("on", pill.dataset.panel === "home");
     pill.classList.toggle("focus", pill.dataset.panel === "home");
   });
-}
-function toggleQuickMenu(forceOpen) {
-  const menu = $("#quickMenu");
-  const willOpen = typeof forceOpen === "boolean" ? forceOpen : menu.classList.contains("hidden");
-  if (willOpen) {
-    // v22：功能按钮搬进左栏底部了，菜单跟着「功能」按钮走——
-    // fixed 定位，按钮左边对齐、向上展开；贴边时往里收。
-    const anchor = $("#tbMenu");
-    if (anchor) {
-      const rect = anchor.getBoundingClientRect();
-      menu.style.top = "auto";
-      // 菜单高约 450px 且向上展开：矮窗口里把 bottom 压回来，别让顶部出屏
-      const bottom = Math.max(8, window.innerHeight - rect.top + 8);
-      menu.style.bottom = `${Math.min(bottom, Math.max(8, window.innerHeight - 458))}px`;
-      menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 250))}px`;
-    }
-  }
-  menu.classList.toggle("hidden", !willOpen);
-  $("#tbMenu").setAttribute("aria-expanded", willOpen ? "true" : "false");
 }
 /* TV 大屏沉浸模式：同源 iframe 载入 /tv， cinema.html 仍持有 audio，不重建播放会话。 */
 function openImmersive() {
@@ -4740,25 +5740,6 @@ function closeImmersive() {
   $("#tbImmersive").classList.remove("on");
   document.body.classList.remove("immersive-open");
 }
-function runQuickMenu(action) {
-  toggleQuickMenu(false);
-  switch (action) {
-    case "settings": $("#btnSettings").click(); break;
-    case "immersive": openImmersive(); break;
-    case "search": openPanel("search"); break;
-    case "queue": openPanel("queue"); break;
-    case "history": openPanel("history"); break;
-    case "chart": openPanel("chart"); break;
-    case "theme": applyTheme(!themePaper); break;
-    case "lyrics": $("#tbLyrics").click(); break;
-    case "topmost": toggleTopmost(); break;
-    case "copy": $("#btnCopyAddress").click(); break;
-    case "admin": requestAdminLogin(); break;
-    case "classic": $("#btnOpenClassic").click(); break;
-    default: break;
-  }
-}
-
 /* ---------- 搜索点歌 ---------- */
 function renderSearchResults(songs, emptyText) {
   const box = $("#searchResults");
@@ -4777,11 +5758,11 @@ function renderSearchResults(songs, emptyText) {
     const key = itemKey(item);
     const liked = isLikedSong(key);
     return `<article class="result-row" data-song-index="${index}">
-      <div class="thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : "♪"}</div>
+      <div class="thumb">${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" onerror="this.remove()">` : ICONS.music}</div>
       <div class="meta"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(meta)}</span></div>
       <div class="row-acts">
         <span class="r-src">${escapeHtml(item.sourceName)}</span>
-        <button class="rs-dl" type="button" data-dl-index="${index}" title="下载这首歌" aria-label="下载这首歌">↓</button>
+        <button class="rs-dl" type="button" data-dl-index="${index}" title="下载这首歌" aria-label="下载这首歌">${ICONS.download}</button>
         <button class="rs-fav${liked ? " on" : ""}" type="button" data-fav-song="${escapeHtml(key)}" title="${liked ? "取消喜欢" : "喜欢这首歌"}" aria-label="${liked ? "取消喜欢" : "喜欢这首歌"}">${heartSvg(liked)}</button>
         <button class="rs-next" type="button" data-add-next="${index}" title="插到下一首播放" aria-label="下一首播放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V8.5m0 0-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 4.6h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
         <button class="add" data-add="${index}"${atLimit ? " disabled" : ""}>${atLimit ? `已排 ${limitState.pending} 首` : "＋ 点歌"}</button>
@@ -4830,10 +5811,9 @@ async function loadSearchHistory() {
       hot: Array.isArray(data?.hot) ? data.hot : [],
     };
     renderSearchHistory();
-    // 搜索面板开着就把下拉亮出来。不依赖 focus 事件：
-    // 面板一打开就预加载，用户点进输入框时数据已经在，少一次白等。
-    const panel = $("#panelSearch");
-    if (panel && !panel.classList.contains("hidden")) showSearchHistory();
+    // 统一交给 showSearchHistory 判定：面板开着且输入框为空才展开，
+    // 避免搜索执行后迟到的历史响应又把结果区第一行挤下去。
+    showSearchHistory();
   } catch {
     // 没进房间 / 网络抖动：静默失败。为了个下拉去弹 toast 会打断搜索。
     hideSearchHistory();
@@ -4877,7 +5857,14 @@ function renderSearchHistory() {
 
 function showSearchHistory() {
   const box = $("#searchHistory");
-  if (!box) return;
+  const panel = $("#panelSearch");
+  const input = $("#searchInput");
+  // 仅在空输入框时展开历史：一旦输入或搜索完成，历史就收起，
+  // 让搜索结果第一行始终完整可见；异步拉取迟到也不会重新弹出。
+  if (!box || !panel || panel.classList.contains("hidden") || (input && input.value.trim())) {
+    hideSearchHistory();
+    return;
+  }
   box.classList.remove("hidden");
 }
 
@@ -4939,7 +5926,9 @@ async function clearSearchHistory() {
 }
 
 async function runSearch(event) {
+  if (searchComposing || event?.isComposing || event?.keyCode === 229) return;
   event?.preventDefault?.();
+  hideSearchHistory();
   const query = $("#searchInput").value.trim();
   const platform = searchZone === "bili" ? "bili" : $("#searchPlatform").value;
   if (!query) { searchSeq += 1; renderSearchResults([], "输入歌名，回车开始搜索"); return; }
@@ -5076,6 +6065,25 @@ function handleHostMessage(event) {
     $("#tbLyrics").classList.toggle("on", desktopLyricsVisible);
     $("#setLyrics").checked = desktopLyricsVisible;
   }
+  // r70 · 桌面歌词控制条（YAQMC SurfaceControls）的上一首 / 播放暂停 / 下一首：
+  // 主进程只转发 player-command，这里转去点主窗自己的按钮，保证走同一套
+  // <audio>、manualPause 与「是不是播放主机」的校验逻辑。
+  if (message?.type === "player-command") {
+    const button =
+      message.action === "prev" ? $("#btnPrev")
+      : message.action === "next" ? $("#btnNext")
+      : message.action === "toggle" ? $("#btnPlay")
+      : null;
+    if (button) button.click();
+    return;
+  }
+  // r70 · 桌面歌词控制条的设置键：主进程唤起主窗后发 open-settings，打开设置并切页。
+  if (message?.type === "open-settings") {
+    const settings = $("#panelSettings");
+    if (settings && settings.classList.contains("hidden")) $("#btnSettings").click();
+    if (message.pane) showSetupPane(String(message.pane));
+    return;
+  }
 }
 window.addEventListener("message", handleHostMessage);
 try { window.chrome?.webview?.addEventListener?.("message", handleHostMessage); } catch {}
@@ -5205,12 +6213,7 @@ $("#btnTheme").onclick = () => applyTheme(!themePaper);
 // 兼容：旧模板若还留着底部的 #tbTheme 图标按钮，也照旧能点
 const legacyThemeBtn = $("#tbTheme");
 if (legacyThemeBtn) legacyThemeBtn.onclick = () => applyTheme(!themePaper);
-// v4 · 右上设置与功能菜单 / TV 大屏沉浸模式
-$("#tbMenu").onclick = () => toggleQuickMenu();
-$("#quickMenu").addEventListener("click", (event) => {
-  const item = event.target.closest("[data-menu]");
-  if (item) runQuickMenu(item.dataset.menu);
-});
+// v63 · 快捷菜单已删（功能并入设置）；顶栏只留 TV 大屏沉浸入口
 $("#tbImmersive").onclick = () => immersiveOpen ? closeImmersive() : openImmersive();
 
 // 顶部导航
@@ -5256,12 +6259,23 @@ $("#btnPrev").onclick = async () => {
 };
 $("#btnPlay").onclick = async () => {
   if (!isHost) return toast("这个窗口不是播放主机");
+  // 待机态（服务刚启动、没有正在放的歌）：直接对空 <audio> 调 play() 只会把状态错报成
+  // playing 却没有任何声音。队列里有歌就从头开始放第一首，没歌才提示。
+  if (!state?.playback?.current && !audio.currentSrc) {
+    if (!(state?.queue || []).length) return toast("队列里还没有歌，先去点一首吧");
+    try { await api("/api/playback/skip", { method: "POST", body: "{}" }); }
+    catch (error) { toast(error.message); }
+    return;
+  }
   if (audio.paused) {
     manualPause = false;
     try {
       if (!audio.currentSrc && state?.playback?.current) await loadHostPlayback(state.playback.current);
       else await audio.play();
-    } catch (error) { toast(error.message); }
+    } catch (error) {
+      // 切歌 / 暂停打断上一次 play() 是正常现象，不弹英文报错
+      if (error?.name !== "AbortError") toast(error.message);
+    }
   } else {
     manualPause = true;
     audio.pause();
@@ -5402,7 +6416,8 @@ $("#plazaTabLists").onclick = () => setFavTab("lists");
 // v13 · 我加的歌单：粘链接添加 / 整张移除
 $("#plazaTabAdded").onclick = () => setFavTab("added");
 
-// 最近播放
+// 最近播放（v63：菜单删除后，入口挪到设置 → 房间 → 快捷入口）
+$("#btnOpenHistory").onclick = () => openPanel("history");
 $("#historyReload").onclick = () => { void loadHistory(true); };
 $("#historyBody").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-requeue]");
@@ -5592,6 +6607,10 @@ $("#plazaBody").addEventListener("keydown", (event) => {
 });
 
 // 搜索
+// v58：中文输入法选词时按回车只是上屏，不能当成提交去搜——composition 期间记一下，runSearch 开头拦掉
+let searchComposing = false;
+$("#searchInput").addEventListener("compositionstart", () => { searchComposing = true; });
+$("#searchInput").addEventListener("compositionend", () => { searchComposing = false; });
 $("#searchForm").addEventListener("submit", runSearch);
 
 /* 搜索历史下拉：focus 拉最新，输入时按前缀过滤，Esc / 点外面收起。
@@ -5677,11 +6696,15 @@ $("#searchResults").addEventListener("click", (event) => {
   }
   const next = event.target.closest("[data-add-next]");
   if (next) {
+    confirmPress(next);
     void addToQueue(Number(next.dataset.addNext), { playNext: true });
     return;
   }
   const button = event.target.closest("[data-add]");
-  if (button) void addToQueue(Number(button.dataset.add));
+  if (button) {
+    confirmPress(button);
+    void addToQueue(Number(button.dataset.add));
+  }
 });
 // 本地歌曲浮层（原「排行榜与音源」）：点歌 / 红心 / 重新扫描
 $("#chartBody").addEventListener("click", (event) => {
@@ -5720,6 +6743,30 @@ $("#queueList").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-remove-queue]");
   if (button) await removeQueueItem(button.dataset.removeQueue, button.closest(".queue-row"));
 });
+/** 一键清空队列（播放主机 / 管理员）：只清等待播放的队列，不动正在播放的这首 */
+async function clearQueue() {
+  const count = (state?.queue || []).length;
+  if (!count) { toast("队列本来就是空的"); return; }
+  if (!await askConfirm({
+    title: "清空队列",
+    detail: `队列里等待播放的 ${count} 首歌都会删掉，正在播放的这首不受影响。`,
+    okText: "清空队列",
+    danger: true,
+  })) return;
+  const button = $("#btnClearQueue");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/queue", { method: "DELETE" });
+    lastQueueListKey = "";
+    if (data?.state) renderState(data.state);
+    else renderQueueList();
+    toast(data?.cleared ? `已清空队列（${data.cleared} 首）` : "队列已清空");
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message || "清空队列失败");
+  }
+}
+$("#btnClearQueue")?.addEventListener("click", () => { void clearQueue(); });
 
 /* ════════════════════════════════════════════════════════════════
    v32 · 歌曲行交互：双击 + 右键菜单
@@ -5754,31 +6801,31 @@ function buildSongCtxItems(target) {
   const items = [];
   const canManage = isHost || role === "admin";
   if (target.origin === "lyric") {
-    items.push({ act: "seek", label: "从这句播放", icon: "▶", needSeek: true });
-    items.push({ act: "copyLine", label: "复制这句歌词", icon: "❐" });
+    items.push({ act: "seek", label: "从这句播放", icon: ICONS.play, needSeek: true });
+    items.push({ act: "copyLine", label: "复制这句歌词", icon: ICONS.copy });
     return items;
   }
   const item = target.item;
   if (target.origin === "search") {
-    items.push({ act: "add", label: "点歌", icon: "＋" });
-    items.push({ act: "addNext", label: "下一首播放", icon: "⤒" });
+    items.push({ act: "add", label: "点歌", icon: ICONS.plus });
+    items.push({ act: "addNext", label: "下一首播放", icon: ICONS.next });
   } else if (target.origin === "detail") {
     // 歌单详情曲目：点播 + 直接存当前歌单（自建歌单时）
-    items.push({ act: "add", label: "点播这首歌", icon: "▶" });
-    items.push({ act: "addNext", label: "下一首播放", icon: "⤒" });
+    items.push({ act: "add", label: "点播这首歌", icon: ICONS.play });
+    items.push({ act: "addNext", label: "下一首播放", icon: ICONS.next });
     if (findUserList(playlistDetailKey)) {
-      items.push({ act: "toCurrent", label: "存入当前歌单", icon: "⊞" });
+      items.push({ act: "toCurrent", label: "存入当前歌单", icon: ICONS.save });
     }
     if (target.songKey && findUserList(playlistDetailKey)) {
-      items.push({ act: "removeFromList", label: "从这个歌单移出", icon: "✕", danger: true });
+      items.push({ act: "removeFromList", label: "从这个歌单移出", icon: ICONS.x, danger: true });
     }
   } else {
-    items.push({ act: "toTop", label: "移到队首", icon: "⤒", needManage: true });
+    items.push({ act: "toTop", label: "移到队首", icon: ICONS.top, needManage: true });
   }
-  if (canDownload() && downloadEnabledNow()) items.push({ act: "download", label: "下载这首歌", icon: "↓" });
-  items.push({ act: "fav", label: isLikedSong(itemKey(item)) ? "取消喜欢" : "喜欢这首歌", icon: "♥" });
-  items.push({ act: "copyName", label: "复制歌名", icon: "❐" });
-  if (target.origin === "queue" && canManage) items.push({ act: "remove", label: "从队列移除", icon: "✕", danger: true });
+  if (canDownload() && downloadEnabledNow()) items.push({ act: "download", label: "下载这首歌", icon: ICONS.download });
+  items.push({ act: "fav", label: isLikedSong(itemKey(item)) ? "取消喜欢" : "喜欢这首歌", icon: heartSvg(isLikedSong(itemKey(item))) });
+  items.push({ act: "copyName", label: "复制歌名", icon: ICONS.copy });
+  if (target.origin === "queue" && canManage) items.push({ act: "remove", label: "从队列移除", icon: ICONS.x, danger: true });
   return items;
 }
 
@@ -5854,7 +6901,7 @@ $("#searchResults").addEventListener("dblclick", (event) => {
   if (event.target.closest("button")) return;
   const row = event.target.closest("[data-song-index]");
   if (!row) return;
-  tapFeedback(row, event);
+  tapFeedback(row);
   void addToQueue(Number(row.dataset.songIndex));
 });
 $("#searchResults").addEventListener("contextmenu", (event) => {
@@ -5871,7 +6918,20 @@ $("#queueList").addEventListener("dblclick", (event) => {
   if (event.target.closest("button")) return;
   if (!(isHost || role === "admin")) return;
   const row = event.target.closest("[data-queue-row]");
-  if (row) void queueMoveToTop(row.dataset.queueRow);
+  if (!row) return;
+  tapFeedback(row);
+  void queueMoveToTop(row.dataset.queueRow);
+});
+// v58：键盘可达——行本身聚焦后 Enter / 空格 等同双击「移到队首」；行内按钮自己的键不抢
+$("#queueList").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.target.closest("button")) return;
+  if (!(isHost || role === "admin")) return;
+  const row = event.target.closest("[data-queue-row]");
+  if (!row || event.target !== row) return;
+  event.preventDefault();
+  tapFeedback(row);
+  void queueMoveToTop(row.dataset.queueRow);
 });
 $("#queueList").addEventListener("contextmenu", (event) => {
   const row = event.target.closest("[data-queue-row]");
@@ -5940,21 +7000,97 @@ $("#setTheme").onchange = (event) => applyTheme(event.target.checked);
 
 /* v25 · 设置窗：左栏分类切换右栏分页。记住上次看的那页（关掉再开停在原地）。 */
 const SETUP_PANE_KEY = "yiqi-cinema-setup-pane";
+const SETUP_PANE_SUBS = {
+  room: "房间信息与访客入口",
+  play: "音质、播放模式与定时",
+  lyric: "底栏逐字歌词的外观与对齐",
+  trans: "竖排翻译轨道的样式",
+  blessing: "AI 寄语开关、风格与字体",
+  window: "桌面歌词、置顶与黑白模式",
+  general: "启动行为、界面缩放与重置",
+  keys: "键盘快捷键与按键对照",
+  download: "缓存目录与离线下载",
+  about: "版本、更新与数据位置",
+};
+// v59 · PanelUI 皮肤：设置面板头部的大标题与序号胶囊跟着当前分类走
+const SETUP_PANE_TITLES = {
+  room: "房间", play: "播放", lyric: "流光歌词", trans: "歌词翻译", blessing: "AI 寄语",
+  window: "窗口", general: "通用", keys: "快捷键", download: "下载", about: "关于",
+};
 function showSetupPane(name) {
   const panes = $$("#setupPanes .set-pane");
   if (!panes.length) return;
   const valid = panes.some((pane) => pane.dataset.pane === name);
   const target = valid ? name : "room";
   panes.forEach((pane) => pane.classList.toggle("on", pane.dataset.pane === target));
-  $$("#setupNav button").forEach((button) => button.classList.toggle("on", button.dataset.pane === target));
+  let activeButton = null;
+  const navButtons = $$("#setupNav button");
+  navButtons.forEach((button) => {
+    const active = button.dataset.pane === target;
+    button.classList.toggle("on", active);
+    if (active) {
+      button.setAttribute("aria-current", "page");
+      activeButton = button;
+    } else {
+      button.removeAttribute("aria-current");
+    }
+  });
+  const sub = $("#setupSub");
+  if (sub) sub.textContent = SETUP_PANE_SUBS[target] || "";
+  const title = $("#setupTitle");
+  if (title) title.textContent = SETUP_PANE_TITLES[target] || "设置";
+  const idx = $("#setupIdx");
+  if (idx) {
+    const at = navButtons.findIndex((button) => button.dataset.pane === target);
+    const pad = (n) => String(n).padStart(2, "0");
+    idx.textContent = `${pad((at < 0 ? 0 : at) + 1)} / ${pad(navButtons.length)}`;
+  }
   try { sessionStorage.setItem(SETUP_PANE_KEY, target); } catch {}
   const box = $("#setupPanes");
   if (box) box.scrollTop = 0;
+  // 设置窗打开时，键盘切换/窄窗横向导航都要保证当前项露在可视区里。
+  if (activeButton && !$("#panelSettings").classList.contains("hidden")) {
+    try { activeButton.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
+  }
 }
 $$("#setupNav button").forEach((button) => {
   button.onclick = () => showSetupPane(button.dataset.pane);
 });
+// 方向键在分类之间移动（和浏览器标签页一样的习惯）：焦点跟着走，同时切页。
+$("#setupNav")?.addEventListener("keydown", (event) => {
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  const buttons = $$("#setupNav button");
+  const current = buttons.indexOf(document.activeElement);
+  if (current < 0) return;
+  event.preventDefault();
+  let next = current;
+  if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = buttons.length - 1;
+  else {
+    const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+    next = (current + (forward ? 1 : -1) + buttons.length) % buttons.length;
+  }
+  buttons[next].focus();
+  buttons[next].click();
+});
 try { showSetupPane(sessionStorage.getItem(SETUP_PANE_KEY) || "room"); } catch { showSetupPane("room"); }
+
+/* v59 · 设置面板：图标栏按钮补 title（文字标签在皮肤里隐藏了），头部时钟每秒走字 */
+$$("#setupNav button").forEach((button) => {
+  const label = button.querySelector("span")?.textContent?.trim();
+  if (label && !button.title) button.title = label;
+});
+(function setupClockTick() {
+  const clock = $("#setupClock");
+  if (!clock) return;
+  const tick = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    clock.textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  tick();
+  setInterval(tick, 1000);
+})();
 
 /* ════════════════════════════════════════════════════════════════
    v27 · 设置窗补页：通用 / 快捷键 / 关于
@@ -5969,7 +7105,7 @@ const CLOSE_ACTION_KEY = "yiqi-cinema-close-action";
 const HOTKEYS_KEY = "yiqi-cinema-hotkeys";
 const UI_SCALES = [0.8, 0.9, 1, 1.1, 1.25];
 /** 「关于」页展示的界面版本号，跟 cinema.html 里的 ?v= 一起改。 */
-const APP_BUILD = "20261130-r47";
+const APP_BUILD = "20261230-r79";
 
 let uiScale = 1;
 let hotkeysEnabled = true;
@@ -6268,7 +7404,7 @@ function renderCacheJobs(data) {
     const bytes = Number(active.bytes) || 0;
     const percent = total > 0 ? Math.min(100, (bytes / total) * 100) : 0;
     const fill = $("#cacheBarFill");
-    if (fill) fill.style.width = `${percent}%`;
+    if (fill) fill.style.transform = `scaleX(${(Math.max(0, Math.min(100, percent)) / 100).toFixed(4)})`;
     const meta = $("#cacheActiveMeta");
     if (meta) {
       meta.textContent = active.state === "resolving"
@@ -6715,19 +7851,12 @@ void refreshAutoLaunch();
 
 
 
-// 歌词外观：字号 / 字距 / 辉光 / 字体 / 字色，改完立刻重画当前句，不用等下一首
+// 歌词外观：字号 / 弹性滚动 / 字体 / 字色，改完立刻重排当前句
 $$("#setLyricSize button").forEach((button) => {
   button.onclick = () => setFluxStyle({ size: button.dataset.size });
 });
-$$("#setLyricTrack button").forEach((button) => {
-  button.onclick = () => setFluxStyle({ track: button.dataset.track });
-});
-$$("#setLyricGlow button").forEach((button) => {
-  button.onclick = () => setFluxStyle({ glow: button.dataset.glow });
-});
-$$("#setLyricDim button").forEach((button) => {
-  button.onclick = () => setFluxStyle({ dim: button.dataset.dim });
-});
+// r71：底栏单行后只保留「弹性滚动」（换句是否带弹簧过渡），其余 AMLL 开关不再暴露
+$("#setLyricSpring")?.addEventListener("change", (event) => setFluxStyle({ spring: event.target.checked }));
 $("#setLyricFont")?.addEventListener("change", (event) => {
   const picked = event.target.value;
   // 选「自定义」但还没装字体文件时，别把它当成一次空设置：直接把文件选择框弹出来
@@ -6757,7 +7886,11 @@ $("#setLyricColor")?.addEventListener("change", (event) => {
 });
 $("#btnLyricThemeColor")?.addEventListener("click", () => setFluxStyle({ color: "" }));
 $("#btnLyricReset")?.addEventListener("click", () => {
-  setFluxStyle({ size: "normal", track: "normal", glow: "mid", dim: "normal", font: "system", color: "" });
+  setFluxStyle({
+    size: "normal", track: "normal", glow: "mid", dim: "normal",
+    lineHeight: "normal", anchor: "mid", spring: true, scale: true, blur: true, hidePassed: false,
+    font: "system", color: "",
+  });
   toast("歌词外观已恢复默认");
 });
 
@@ -6771,6 +7904,11 @@ function renderLyricOffset() {
   if (input) {
     input.value = String(value);
     input.disabled = !hasSong;
+    // v65：range 的填充轨道按 --fill 着色，偏移滑杆（-3..3）也要按当前位置算
+    const min = Number(input.min || -3);
+    const max = Number(input.max || 3);
+    const pct = max > min ? ((Number(value) - min) / (max - min)) * 100 : 50;
+    input.style.setProperty("--fill", `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`);
   }
   if (text) text.textContent = value === 0 ? "0.0 秒（对齐）" : `${value > 0 ? "+" : ""}${value.toFixed(1)} 秒`;
   if (note) {
@@ -7049,7 +8187,6 @@ window.addEventListener("keydown", (event) => {
   if (immersiveOpen) { closeImmersive(); return; }
   if (!$("#adminLoginMask").classList.contains("hidden")) { closeAdminLoginDialog(); return; }
   if (adminOverlayOpen && document.activeElement !== $("#adminFrame")) { closeAdminOverlay(); return; }
-  if (!$("#quickMenu").classList.contains("hidden")) { toggleQuickMenu(false); return; }
   if (activePanel || !$("#panelSettings").classList.contains("hidden")) closePanels();
 }, true);
 
@@ -7087,9 +8224,51 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   renderPlaybackProgress();
   if (isHost && state?.playback?.seekSeed) void applyPendingSeek();
-  if (isHost && !audio.paused && state?.playback?.current) sendPlaybackStatus("playing");
+  // 播放心跳从每秒一次降到每 5 秒一次：位置由 startedAt 外推，不需要每秒 POST
+  // 一次再触发全量广播；播放/暂停/换歌/拖动仍然即时上报。
+  if (isHost && !audio.paused && state?.playback?.current && Date.now() - lastStatusSentAt >= 5000) {
+    void sendPlaybackStatus("playing");
+  }
   watchPlaybackStall();
 }, 1000);
+setInterval(paintProgressBar, 250);
+
+/* v58 · 按需性能自测：URL 带 ?perf=1 时每 5 秒往控制台打一行 [perf]（帧率、>25ms / >50ms 的卡顿帧数、
+   最差一帧耗时）。页面拿不到浏览器的 Layout 次数，所以只看 rAF 帧间隔——在自己的电脑上开一下
+   cinema.html?perf=1 就能对比改动前后的流畅度。不带参数时直接返回，零开销。 */
+function setupPerfMeter() {
+  if (!new URLSearchParams(location.search).has("perf")) return;
+  let winStart = performance.now();
+  let last = winStart;
+  let frames = 0;
+  let long25 = 0;
+  let long50 = 0;
+  let worst = 0;
+  const tick = (now) => {
+    const dt = now - last;
+    last = now;
+    if (dt > 0 && dt < 1000) {
+      frames += 1;
+      if (dt > worst) worst = dt;
+      if (dt > 25) long25 += 1;
+      if (dt > 50) long50 += 1;
+    }
+    const elapsed = now - winStart;
+    if (elapsed >= 5000) {
+      console.info("[perf]", JSON.stringify({
+        fps: Math.round((frames * 1000 / elapsed) * 10) / 10,
+        frames,
+        long25,
+        long50,
+        worstMs: Math.round(worst * 10) / 10,
+      }));
+      winStart = now; frames = 0; long25 = 0; long50 = 0; worst = 0;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+setupPerfMeter();
 
 /* ---------- 启动 ---------- */
 async function boot() {
@@ -7099,6 +8278,9 @@ async function boot() {
     bootError(`这个页面需要以「播放主机」身份打开。<br><br>请用桌面快捷方式 / 启动器启动，或访问 <code>/cinema.html?host=主机令牌&amp;desktop=1</code>。<br><br>直接开 <code>/cinema.html</code> 只能看界面，不能放歌。`);
     return;
   }
+  // 首屏并行：主机会话和房间状态同时发出，不再先等会话回来才拉状态。
+  // /api/state 对主机只认 x-host-token（api() 每次都会带），所以可以先发。
+  const initialStatePromise = api("/api/state").catch((error) => ({ __error: error }));
   try {
     await establishHost();
   } catch (error) {
@@ -7111,26 +8293,41 @@ async function boot() {
   // 动态背景的粒子星河：只起一次，窗口尺寸变化自己重采样
   createStarField();
   watchOverlays();
-  void markSourceReady();
-  keepAlive();
-  setInterval(keepAlive, 25_000);
-  void loadPlaylists();
-  // 曲库（收藏 + 自建歌单）先拉一次：端口变了 localStorage 可能是空的，得靠服务端
-  void loadLibrary();
   // 系统媒体键只对播放主机注册（只读端没音频，注册了会给系统一个假状态）
   setupMediaSession();
   // 队列拖拽：只有管理员/主机的行带 is-draggable，其余行按下不响应
   bindQueueDrag();
+  // r70 · 流光歌词引擎（AMLL）预加载：不等第一首歌词到了才开始下载 bundle
+  void amllEnsureLoading();
+  // 系统「减少动态效果」切换时，AMLL 的弹簧/放大/模糊/逐字跳动要跟着关/开
   try {
-    const initial = await api("/api/state");
-    renderState(initial);
-  } catch (error) {
-    toast(`读取房间状态失败：${error.message}`);
+    const motionQuery = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    motionQuery?.addEventListener?.("change", () => { try { amllApplySettings(); } catch {} });
+  } catch {}
+  const initial = await initialStatePromise;
+  if (initial?.__error) toast(`读取房间状态失败：${initial.__error.message}`);
+  else {
+    // 首帧渲染出错绝不能中断启动：以前这里裸调 renderState，一抛异常后面的
+    // connectEvents / 流光 rAF / 歌单加载全被跳过，整页停在“主页要重试、播放不动”的状态。
+    try {
+      renderState(initial);
+    } catch (error) {
+      console.error("[cinema] 首帧房间状态渲染失败", error);
+    }
   }
   connectEvents();
   // 逐字流光单独走一条 rAF：1Hz 巡检负责切句，这条负责每一帧的光。
   // 只在有当前句时真正写样式（fluxTick 内部自己判 fluxActive），空转成本可忽略。
   if (!fluxRaf) fluxRaf = requestAnimationFrame(fluxTick);
+  // 首屏状态先落地；歌单 / 曲库 / 音源检查晚一拍再发，别跟首屏抢请求。
+  keepAlive();
+  setInterval(keepAlive, 25_000);
+  setTimeout(() => {
+    void markSourceReady();
+    void loadPlaylists();
+    // 曲库（收藏 + 自建歌单）拉一次：端口变了 localStorage 可能是空的，得靠服务端
+    void loadLibrary();
+  }, 80);
   // 启动后静默查一次版本（延迟 5 秒，别跟首屏抢带宽）。失败只是不显示提示，不影响播放。
   setTimeout(() => { void checkUpdate({ silent: true }); }, 5000);
   // 挂着不动的主机也要能收到更新：每小时问一次服务端。
@@ -7164,7 +8361,6 @@ window.YiqiCinema = {
   addPlaylistFromLink, removeAddedPlaylist, renderAddedPlaylists,
   renderFavorites, setFavTab, setPlatformFilter, visibleDiscoverCards, queueAllLiked, clearLikedSongs,
   openImmersive, closeImmersive, get immersiveOpen() { return immersiveOpen; },
-  toggleQuickMenu, runQuickMenu,
   // v11：CDP 验证用——模拟「上一首有歌词、换歌瞬间」的现场，然后走 renderState 里新增的
   // lyricTrackReset() + renderPlaybackProgress() 两步，确认旧歌词不会挂到新歌身上。
   // v14：CDP 验证歌词轨道居中——造 count 行、指定第 index 行当活动行，
@@ -7246,7 +8442,9 @@ window.YiqiCinema = {
     updateTransRail(null);   // 清掉上一次调试可能留下的译文/卷轴
     lyricTrackReset();
     lyricTrack.fallback = "debug-nosong";
-    buildNoSongLayout({ title, artist, album, requesterName: requester, duration: 276 });
+    // r79：「找一下歌词」现在要求是完整的 music 条目（type/sourceKey/id），
+    // 调试版式也得给一份，否则点了按钮会被 findLyricsFor 的入口校验挡掉。
+    buildNoSongLayout({ type: "music", id: "debug-nosong", title, artist, album, requesterName: requester, duration: 276, sourceKey: "debug", sourceName: "调试" });
     // v31.1 · 纯音乐演示时竖轨同步放铭文，跟真实播放路径一致
     updateTransRail(null, -1, { motto: looksInstrumental(title) });
     return {
@@ -7305,13 +8503,13 @@ window.YiqiCinema = {
     };
   },
   closeSongCtx,
-  // v34 · CDP 验证点按反馈：给指定行加高亮并在坐标处放一圈波纹
-  debugTapFeedback(rank = 0, x = 500, y = 400) {
+  // v51 · CDP 验证点按反馈：给指定行加短促高亮（波纹已移除）
+  debugTapFeedback(rank = 0) {
     const row = document.querySelector(`#plBody .pd-row[data-detail-rank="${rank}"]`);
-    tapFeedback(row, { clientX: x, clientY: y });
+    tapFeedback(row);
     return {
       tapped: Boolean(row?.classList.contains("is-tapped")),
-      ripples: document.querySelectorAll(".tap-ripple").length,
+      ripples: 0,
     };
   },
   // v32：读/清拖拽 tick 计数，验证高频 pointermove 被 rAF 合并成一帧一次
@@ -7350,12 +8548,15 @@ window.YiqiCinema = {
     lyricLines = [];
     lyricTrackReset();
     lyricTrack.key = "";
+    // 清掉 lyricItemKey：下一次 renderState 才会重新走「换歌 → 拉歌词」分支，
+    // 否则 lyricLines 一直是空的，AMLL 舞台回不来（只有调试预览会走这里）。
+    lyricItemKey = "";
     void loadHostPlayback(state?.playback?.current || null);
     return { preview: fluxPreview };
   },
   debugLyricSkip(oldText) {
-    const view = $("#lyricsView");
-    if (!view) return null;
+    const host = lyricFallbackHost();
+    if (!host) return null;
     // 先把上一首的整条歌词轨道挂上去，模拟「失败跳过前一刻」的画面
     lyricLines = [{ text: oldText, time: 0 }, { text: "第二行旧词", time: 5 }];
     lyricTrack.fallback = "";
@@ -7365,10 +8566,65 @@ window.YiqiCinema = {
     lyricTrackReset();
     renderPlaybackProgress();
     return {
-      text: view.textContent || "",
-      single: Boolean(view.querySelector(".lyrics-track.is-single")),
-      rows: view.querySelectorAll(".lyric-row").length,
+      text: host.textContent || "",
+      single: Boolean(host.querySelector(".lyrics-track.is-single")),
+      rows: host.querySelectorAll(".lyric-row").length,
       oldText,
+    };
+  },
+  // r70 · CDP 验证 AMLL 逐字歌词：注入假歌词（或沿用真实歌词）并停在指定秒数，
+  // 返回 AMLL 状态与舞台尺寸，方便截图核对换句 / 逐字 / 缩放 / 模糊。
+  async debugAmll(lines = null, position = 1.2) {
+    fluxPreview = false;
+    if (Array.isArray(lines) && lines.length) {
+      lyricLines = lines.map((line) => ({
+        text: String(line.text || ""),
+        time: Number(line.time) || 0,
+        end: Number(line.end) || (Number(line.time) || 0) + 4,
+        trans: String(line.trans || ""),
+        credit: Boolean(line.credit),
+        words: Array.isArray(line.words) ? line.words : [],
+      }));
+      lyricTrackReset();
+      lyricTrack.key = "";
+    }
+    const mod = await amllEnsureLoading();
+    if (!mod) return { ok: false, reason: "engine-unavailable" };
+    const current = state?.playback?.current || { type: "music", title: "AMLL 调试", sourceKey: "dbg", id: "amll-debug" };
+    const pos = Math.max(0, Number(position) || 0);
+    const ok = amllActivate(`${itemKey(current)}`, pos, current);
+    // 和 debugFlux 一样冻结在指定位置：rAF 不再用真实播放位置覆盖（debugFluxExit 解除）
+    fluxPreview = true;
+    // 预览态下 rAF 的 amllTick 不再跑：手动恢复播放态，并把弹簧滚动推够帧数，
+    // 否则行组还停在初始的 y=2×innerHeight，AMLL 的 isInSight 判定不通过就不会挂进 DOM
+    try { amllState.player?.resume?.(); } catch { /* 忽略 */ }
+    amllState.playing = true;
+    amllSnapTo(pos);
+    // 先推一轮让行组进入视野挂进 DOM；等 ResizeObserver 量到真实行高并重算布局后再推几轮让弹簧落位
+    const pump = () => {
+      for (let i = 0; i < 48; i += 1) {
+        try { amllState.player?.update(16); } catch { break; }
+      }
+    };
+    pump();
+    for (let round = 0; round < 3; round += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      pump();
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const stage = $("#amllStage");
+    const el = amllState.player?.getElement?.();
+    return {
+      ok,
+      active: amllState.active,
+      lines: amllState.built?.length || 0,
+      lineIndex: amllState.lineIndex,
+      stageW: stage?.clientWidth || 0,
+      stageH: stage?.clientHeight || 0,
+      playerClass: el?.className || "",
+      groups: el ? el.querySelectorAll("[class*='FmKaba_lyricLineWrapper']").length : 0,
+      font: el ? getComputedStyle(el).fontSize : "",
+      preview: fluxPreview,
     };
   },
 };

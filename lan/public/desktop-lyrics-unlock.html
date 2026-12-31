@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN" data-surface-unlock>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>解锁桌面歌词</title>
+    <link rel="stylesheet" href="desktop-lyrics-unlock.css?v=20261230-r79" />
+  </head>
+  <body>
+    <!-- YAQMC LyricsUnlockControl（LyricsSurfaceApp.tsx）：42×42 圆形解锁钮，贴在歌词窗右上角 -->
+    <main class="lyrics-unlock-root">
+      <button
+        type="button"
+        class="lyrics-unlock-button yaqmc-no-drag"
+        id="unlockButton"
+        aria-label="解锁桌面歌词"
+        title="解锁桌面歌词"
+      >
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+        </svg>
+      </button>
+    </main>
+    <script src="desktop-lyrics-unlock.js?v=20261230-r79"></script>
+  </body>
+</html>

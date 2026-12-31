@@ -7,7 +7,9 @@
   <title>一起听 · TV 大屏</title>
   <link rel="icon" type="image/png" href="/yiqi-icon.png?v=20261127-r39">
   <link rel="stylesheet" href="/theme.css?v=20261105-d4">
-  <link rel="stylesheet" href="/tv.css?v=20261122-l16">
+  <!-- r71 · AMLL 0.5.2 官方样式（随仓库 vendor，AGPL-3.0-only，见 THIRD_PARTY_NOTICES.md） -->
+  <link rel="stylesheet" href="/vendor/amll/style.css?v=20261230-r79">
+  <link rel="stylesheet" href="/tv.css?v=20261230-r79">
 </head>
 <body>
   <div class="tv-stage">
@@ -54,8 +56,11 @@
       </div>
     </section>
 
-    <!-- 右：滚动歌词（整块上移，唱过的往上走、未唱的从下面补上来） -->
+    <!-- 右：歌词。r71 起有同步歌词时由 AMLL 逐字舞台（#amllStage，YAQMC 同款）接管，
+         换句弹簧滚动 / 当前句逐字扫光 / 远处行缩小变淡；待机提示、静态歌词、无歌词、
+         引擎加载中或失败时仍走旧版整块滚动轨道（#lyricTrack） -->
     <section class="lyric-stage" id="lyrics" aria-live="polite">
+      <div class="amll-stage" id="amllStage" aria-hidden="true"></div>
       <div class="lyric-track" id="lyricTrack"></div>
     </section>
 
@@ -82,8 +87,8 @@
          点一下收起进度条 / 星河 / 下一首，只留 封面 / 歌名 / 歌手 / 歌词 -->
     <button class="tv-mode-toggle" id="lyricModeToggle" type="button" aria-pressed="false">歌词模式</button>
   </div>
-  <script src="/lyrics.js?v=20261122-l6"></script>
+  <script src="/lyrics.js?v=20261224-l7"></script>
   <script src="/blessing.js?v=20261122-b8"></script>
-  <script src="/tv.js?v=20261122-tv6"></script>
+  <script src="/tv.js?v=20261230-r79"></script>
 </body>
 </html>

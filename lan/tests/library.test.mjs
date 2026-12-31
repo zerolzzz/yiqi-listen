@@ -25,6 +25,25 @@ test("非法条目被丢弃：缺 key、缺歌名、超长 item", () => {
   assert.ok(normalizeEntry({ key: "tx:1", item: { title: "x" } }));
 });
 
+test("导入的歌单一条含整张曲目：超过 4KB 仍保留，超过 1MB 才丢弃", () => {
+  const lib = freshLibrary();
+  const playlist = {
+    key: "add:1",
+    platform: "tx",
+    name: "整张导入的歌单",
+    songs: Array.from({ length: 80 }, (_, index) => ({ title: `歌${index}`, artist: "某某", album: "专辑", sourceKey: "tx" })),
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(playlist)) > 4096, "测试数据要超过单曲的 4KB 上限");
+  const snap = lib.replaceAddedPlaylists([{ key: playlist.key, name: playlist.name, platform: playlist.platform, item: playlist }]);
+  assert.equal(snap.addedPlaylists.length, 1);
+  assert.equal(snap.addedPlaylists[0].name, "整张导入的歌单");
+  assert.equal(snap.addedPlaylists[0].item.songs.length, 80);
+
+  const oversized = { key: "add:2", name: "超大歌单", blob: "x".repeat(LIBRARY_LIMITS.MAX_ADDED_PLAYLIST_BYTES + 1) };
+  const dropped = lib.replaceAddedPlaylists([{ key: oversized.key, name: oversized.name, item: oversized }]);
+  assert.equal(dropped.addedPlaylists.length, 0);
+});
+
 test("歌单名会被裁剪并且不会变成空串", () => {
   assert.equal(sanitizeListName("  我的   歌单  "), "我的 歌单");
   assert.equal(sanitizeListName(""), "未命名歌单");

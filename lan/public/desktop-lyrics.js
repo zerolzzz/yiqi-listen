@@ -1,27 +1,49 @@
 /* ============================================================
-   一起听 · 桌面歌词页面主体
+   一起听 · 桌面歌词页面主体（YAQMC DesktopSurface 1:1 移植）
    ------------------------------------------------------------
-   这个页面只干三件事：
-     1. 从 LAN 服务端拿播放状态与歌词（SSE + /api/lyrics），
-        用「服务端 position + 本地单调时钟外推」算出当前位置；
-     2. 把当前位置翻译成「上一句 / 当前句 / 下一句」的帧，
-        交给 lyrics-presentation.js 的 Planner 决定怎么过渡；
-     3. 执行转场（重建三行 / 上下翻滚 / 整层淡入淡出），
-        并处理拖拽、缩放、锁定、右键菜单。
-   窗口本身由主进程创建（透明、置顶、无边框），页面不管窗口生命周期，
-   只通过 window.chrome.webview 桥跟主进程说话。
+   来源（YAQMC，AGPL-3.0，见 LICENSE-AGPL-3.0.txt / THIRD_PARTY_NOTICES.md）：
+     src/surfaces/LyricsSurfaceApp.tsx   DesktopSurface / SurfaceLine / SurfaceWord / SurfaceControls / useSurfaceHover
+     src/application/lyrics-surface-visual.ts   surfaceVisualActive / drivePercentageClock / freezePercentageClock
+     src/application/lyrics-surface-interaction.ts   pointerInsideSurface / visibleSurfaceInteractionState
+     src/application/lyrics-timing.ts   selectLyricCursor / nextLyricBoundaryMs / wordProgress
+     src/application/lyrics-surface-runtime.ts   projectSurfaceLyrics
+     src/application/lyrics-presentation.ts   shouldShowLyricSecondary
+
+   一起听适配（React → 原生 DOM，其余逻辑逐条对应）：
+   1. 数据源仍是 LAN 服务端：/api/state + SSE + /api/lyrics，用「服务端
+      position + 本地单调时钟外推」得到当前位置（positionNow）。
+   2. lyrics.js 解析出的行（秒）转成 YAQMC 的 LyricDocument（毫秒），
+      署名行没有 words → 整行文本；其余行用 words 逐字渲染。
+   3. 逐字进度不再每帧写样式：当前字开始时把 --word-progress 交给 CSS
+      过渡（drivePercentageClock），并起一次 WAAPI 上浮（jump）；暂停冻结、
+      隐藏停表（surfaceVisualActive）。到下一个行/字边界再重算。
+   4. 三个独立概念：可见性（窗口由主进程管）、交互（prefs.locked ↔
+      passive-locked / interactive）、呈现（数据属性 + 样式变量）。
+      锁定时控制条不挂载（与 YAQMC React 条件渲染一致）。
+   5. 窗口拖拽/缩放：表面走一起听旧的指针位移协议（drag-begin/move/end 与
+      resize-begin/move/end），控制条里的把手是 YAQMC 的 .yaqmc-drag
+      （原生 -webkit-app-region: drag）。
    ============================================================ */
 (() => {
   "use strict";
 
-  const PRESENTATION = window.YiqiLyricsPresentation;
   const LYRICS = window.YiqiLyrics;
 
-  const panel = document.getElementById("panel");
-  const viewport = document.getElementById("viewport");
-  const track = document.getElementById("track");
-  const placeholder = document.getElementById("placeholder");
+  const root = document.documentElement;
+  const surfaceRoot = document.getElementById("surfaceRoot");
+  const surface = document.getElementById("surface");
+  const content = document.getElementById("content");
   const resizeGrip = document.getElementById("resizeGrip");
+  // r72 · 歌词岛（YAQMC IslandSurface 风格）节点；桌面歌词样式下整块 hidden。
+  const island = document.getElementById("island");
+  const islandControls = document.getElementById("islandControls");
+  const islandLineCollapsed = document.getElementById("islandLineCollapsed");
+  const islandLineExpanded = document.getElementById("islandLineExpanded");
+  const islandSub = document.getElementById("islandSub");
+  const islandNext = document.getElementById("islandNext");
+  const islandTitle = document.getElementById("islandTitle");
+  const islandArtist = document.getElementById("islandArtist");
+  const islandProgress = document.getElementById("islandProgress");
 
   /* ---------- 与主进程的桥 ---------- */
 
@@ -38,29 +60,34 @@
     }
   }
 
-  /* ---------- 偏好（字号 / 材质 / 锁定），主进程是唯一持久化方 ---------- */
+  /* ---------- 偏好（字号 / 材质 / 锁定 / 布局），主进程是唯一持久化方 ---------- */
 
   const prefs = {
     locked: false,
     hasBackground: false,
     fontScale: 1,
-    // 材质档位：none / blur / acrylic 三档靠主进程的原生合成实现，
-    // 页面只负责把 CSS 底色让开（否则系统模糊上再叠半透明板会发灰）；
-    // solid 档才由页面自己画半透明板。
+    // r74 · 歌词岛自己的字号档位（0.8–1.9，默认 1）。桌面样式的 fontScale 是给「按窗高自适应」的大字
+    // 桌面歌词调的（有人会压到 50% 把 ~97px 的大字收小），直接套到固定 520 宽的岛上会把 24px 缩成 12px；
+    // 两套样式各管各的档位（r78 起歌词窗不再有右键菜单，档位由主进程偏好下发 / 调试钩子调整）。
+    islandFontScale: 1,
+    // 材质档位：none / blur / acrylic 靠主进程的原生合成；solid 档由页面
+    // 自己画半透明底板（映射 YAQMC 的 data-presentation-background）。
     material: "none",
     materialOpacity: 0.62,
     yieldToFullscreen: true,
     yielded: false,
     probeAvailable: false,
+    // YAQMC 桌面歌词默认「当前行 + 下一行」；可切单行。
+    lineMode: "double",
+    // r72 · 样式：'desktop' 桌面歌词（默认）/ 'island' 歌词岛（520×156 圆角胶囊，悬停展开 140px）。
+    surfaceStyle: "desktop",
   };
 
+  function isIslandMode() {
+    return prefs.surfaceStyle === "island";
+  }
+
   const MATERIALS = ["none", "blur", "acrylic", "solid"];
-  const MATERIAL_LABELS = {
-    none: "无（纯文字）",
-    blur: "模糊",
-    acrylic: "亚克力",
-    solid: "半透明板",
-  };
 
   let reducedMotion = false;
   try {
@@ -70,440 +97,193 @@
       reducedMotion = event.matches;
     });
   } catch {}
-
-  /* ---------- 排版度量 ---------- */
-
-  let rowHeight = 73;
-  let fontBase = 44;
-
-  /**
-   * 按窗口实际尺寸算行高与字号。
-   *
-   * 单行模式：整个视口就是那一行，字号取视口高的 0.52 倍。
-   * （之前是三行均分视口、字号取行高 0.6 倍；用户要求「只显示一行」后，
-   * 上下两句不再显示，一行吃满窗口高度，字号自然就大了一档。）
-   * 窗口拉大拉小时排版比例恒定，不会出现字被裁掉或挤成一团。
-   */
-  function measure() {
-    const height = viewport.clientHeight || 0;
-    if (height <= 0) return;
-    rowHeight = Math.max(24, height);
-    // 字号夹在 16..200px：窗口拉到半屏高时行高会到几百像素，不夹的话
-    // 一句话能顶满整个屏幕。下限 16px 是「再小就没人看得清」的底线。
-    fontBase = Math.min(200, Math.max(16, rowHeight * 0.52 * prefs.fontScale));
-    const root = document.documentElement;
-    root.style.setProperty("--lg-row", `${rowHeight.toFixed(2)}px`);
-    root.style.setProperty("--lg-font", `${fontBase.toFixed(2)}px`);
-  }
-
-  /** 单行自适应：宽或高任一边超出就整体等比缩小，绝不换行、绝不裁字。 */
-  function fitRow(row) {
-    const line = row.querySelector(".line");
-    if (!line) return;
-    // 流光结构下所有字都在一个 .lg-chars 里，量它的自然宽度即可。
-    // 和影院的 fitFluxLine 同一套思路：单行绝不换行、绝不裁字，超宽就等比缩。
-    if (row.__fluxNodes) {
-      const chars = line.querySelector(".lg-chars");
-      if (!chars) return;
-      line.style.setProperty("--fit", "1");
-      const avail = viewport.clientWidth - 36;
-      const availH = viewport.clientHeight - 16;
-      const width = chars.scrollWidth;
-      const height = chars.scrollHeight;
-      let ratio = 1;
-      if (avail > 0 && width > avail) ratio = Math.min(ratio, avail / width);
-      if (availH > 0 && height > availH) ratio = Math.min(ratio, availH / height);
-      // 词/曲这类署名行是「字幕」不是唱词：收到一半，别和歌词抢同一个视觉量级。
-      if (row.classList.contains("is-credit")) ratio = Math.min(ratio, 0.46);
-      if (ratio < 0.999) line.style.setProperty("--fit", Math.max(0.05, ratio).toFixed(4));
-      return;
-    }
-    line.style.setProperty("--fit", "1");
-    const availableW = viewport.clientWidth - 36;
-    // 高度要扣掉描边与行距的余量：line-height 是 1.08，描边占 0.045em×2。
-    // 以前这里只按宽度收缩，fontScale 调到 1.9 时字号能到视口高的 99%，
-    // 加上行距必然超出，用户把窗口贴到屏幕底部就看到「半句被裁」。
-    const availableH = viewport.clientHeight - 16;
-    const width = line.scrollWidth;
-    const height = line.scrollHeight;
-    let ratio = 1;
-    if (availableW > 0 && width > availableW) ratio = Math.min(ratio, availableW / width);
-    if (availableH > 0 && height > availableH) ratio = Math.min(ratio, availableH / height);
-    if (ratio < 1) {
-      // 缩过之后 base / stroke / scan 三层用的是同一个 font-size，
-      // 不需要单独处理，它们靠绝对定位叠在一起。
-      line.style.setProperty("--fit", Math.max(0.05, ratio).toFixed(4));
+  function prefersReducedMotion() {
+    try {
+      return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      return reducedMotion;
     }
   }
 
-  function fitAllRows() {
-    for (const row of Array.from(track.children)) fitRow(row);
-  }
+  /* ============================================================
+     YAQMC lyrics-surface-visual.ts：可见性驱动的视觉时钟
+     ============================================================ */
 
-  /* ---------- 逐字流光（移植影院底栏 cinema.js 的 wordGlow 三层结构） ---------- */
+  const MAX_CSS_CLOCK_MS = 2500;
 
-  // 每个字一个 [start, end)：words 有逐字时间轴就直接用，没有就按行时长均分。
-  // 和影院那段 charTimeline 逐行一致，桌面与影院共用同一份 lyrics.js 解析器。
-  function charTimeline(line, text) {
-    const out = [];
-    if (!text) return out;
-    const lineStart = Number(line.time) || 0;
-    const lineEnd = Number(line.end) > lineStart ? Number(line.end) : lineStart + 4;
-    const words = Array.isArray(line.words) ? line.words : [];
-    if (!words.length) {
-      const step = Math.max(0.06, (lineEnd - lineStart) / Math.max(1, text.length));
-      for (let i = 0; i < text.length; i += 1) {
-        out.push({ ch: text[i], start: lineStart + i * step, end: lineStart + (i + 1) * step });
-      }
-      return out;
-    }
-    let cursor = 0;
-    for (const word of words) {
-      const seg = String((word && word.text) || "");
-      if (!seg) continue;
-      const at = text.indexOf(seg, cursor);
-      if (at < 0) continue;
-      const ws = Number.isFinite(Number(word.start)) ? Number(word.start) : lineStart;
-      const rawEnd = Number(word.end);
-      const we = Number.isFinite(rawEnd) && rawEnd > ws ? rawEnd : ws + 0.2;
-      const per = (we - ws) / Math.max(1, seg.length);
-      while (out.length < at) out.push({ ch: text[out.length] || "", start: ws, end: ws });
-      for (let i = 0; i < seg.length; i += 1) {
-        out.push({ ch: seg[i], start: ws + i * per, end: ws + (i + 1) * per });
-      }
-      cursor = at + seg.length;
-    }
-    while (out.length < text.length) out.push({ ch: text[out.length], start: lineEnd, end: lineEnd });
-    return out.slice(0, text.length);
-  }
-
-  /** 把 .line 建成逐字三层结构，返回字节点表。 */
-  function buildFluxLine(lineEl, sourceLine, text) {
-    const timeline = charTimeline(sourceLine, text);
-    const wrap = document.createElement("span");
-    wrap.className = "lg-chars";
-    const nodes = [];
-    const frag = document.createDocumentFragment();
-    for (const item of timeline) {
-      const ch = document.createElement("span");
-      ch.className = "lg-ch";
-      if (item.ch === " ") ch.dataset.space = "1";
-      const body = document.createElement("b");
-      const glow = document.createElement("em");
-      const haze = document.createElement("s");
-      body.textContent = item.ch;
-      glow.textContent = item.ch;
-      haze.textContent = item.ch;
-      ch.append(body, glow, haze);
-      frag.appendChild(ch);
-      nodes.push({ el: ch, start: item.start, end: item.end, phase: nodes.length * 0.55 });
-    }
-    wrap.appendChild(frag);
-    lineEl.replaceChildren(wrap);
-    lineEl.classList.add("is-flux");
-    return nodes;
-  }
-
-  function easeOutBack(t) {
-    const c1 = 1.70158;
-    const c3 = c1 + 1;
-    return 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2;
-  }
-  function easeOutCubic(t) {
-    return 1 - (1 - t) ** 3;
-  }
-
-  /** 一个字在 position 时刻的全部状态，和影院 fluxCharState 完全一致。 */
-  function fluxCharState(position, node) {
-    const dur = Math.max(0.08, node.end - node.start);
-    const since = position - node.start;
-    if (since < 0) return { g: "0", o: "0", y: "18", s: "0.70", r: "-7" };
-    const enter = Math.min(1, since / 0.42);
-    const e = easeOutBack(enter);
-    const rise = Math.min(1, since / Math.max(0.05, dur * 0.3));
-    const after = Math.max(0, since - dur);
-    const trail = Math.max(0.38, dur * 6);
-    const decay = after <= 0 ? 1 : Math.max(0, 1 - after / trail);
-    const float = enter >= 1 ? Math.sin((position + node.phase) * 1.9) * 1.6 : 0;
-    return {
-      g: (rise * decay).toFixed(3),
-      o: (0.3 + 0.7 * easeOutCubic(enter)).toFixed(3),
-      y: ((1 - e) * 15 + float).toFixed(2),
-      s: (0.7 + 0.3 * e).toFixed(3),
-      r: ((1 - e) * -7).toFixed(2),
-    };
-  }
-
-  let fluxActive = null;
-
-  function fluxReset() {
-    if (!fluxActive) return;
-    for (const node of fluxActive.nodes) {
-      node.el.style.setProperty("--lg-g", "0");
-      node.el.style.setProperty("--lg-o", "0.34");
-      node.el.style.setProperty("--lg-y", "0");
-      node.el.style.setProperty("--lg-s", "1");
-      node.el.style.setProperty("--lg-r", "0");
-    }
-    fluxActive = null;
-  }
-
-  /** 当前句（track.children[0]）拿到逐字节点；返回是否真的走流光。 */
-  function fluxAdopt(activeRow, index) {
-    fluxReset();
-    if (!activeRow || !activeRow.__fluxNodes) return false;
-    fluxActive = {
-      row: activeRow,
-      nodes: activeRow.__fluxNodes,
-      // 词/曲这类署名行也建逐字结构（排版一致），但演出要收着：
-      // 不跳不缩放，只从 0.55 亮度慢慢读过去，见 creditCharState。
-      credit: activeRow.classList.contains("is-credit"),
-    };
+  function surfaceVisualActive() {
+    if (document.visibilityState === "hidden") return false;
+    if (root.dataset.surfaceVisual === "idle") return false;
+    if (root.dataset.compositorProbe === "no-surface-anim") return false;
     return true;
   }
 
-  /**
-   * 署名行的逐字状态：只有亮度与极淡的辉光，没有位移/缩放/旋转。
-   * 一串人名在桌面歌词里乱蹦比原来的小灰字更吵，所以这里刻意「安静」。
-   */
-  function creditCharState(position, node) {
-    const dur = Math.max(0.08, node.end - node.start);
-    const since = position - node.start;
-    if (since < 0) return { g: "0", o: "0", y: "0", s: "1", r: "0" };
-    const enter = Math.min(1, since / 0.3);
-    const after = Math.max(0, since - dur);
-    const trail = Math.max(0.5, dur * 4);
-    const decay = after <= 0 ? 1 : Math.max(0, 1 - after / trail);
-    return {
-      g: (enter * decay * 0.4).toFixed(3),
-      o: (0.55 + 0.45 * easeOutCubic(enter)).toFixed(3),
-      y: "0",
-      s: "1",
-      r: "0",
-    };
-  }
-
-  function paintFlux(position) {
-    if (!fluxActive) return;
-    const state = fluxActive.credit ? creditCharState : fluxCharState;
-    for (const node of fluxActive.nodes) {
-      const st = state(position, node);
-      // 每帧对每字写 5 个变量（60fps × 20 字 ≈ 6000 次/秒）在透明窗口里很贵。
-      // 值没变就跳过：唱完的字和未开始的字多数帧都是常量。
-      const prev = node.__fluxStyle;
-      if (prev && prev.g === st.g && prev.o === st.o && prev.y === st.y &&
-          prev.s === st.s && prev.r === st.r) continue;
-      node.__fluxStyle = st;
-      node.el.style.setProperty("--lg-g", st.g);
-      node.el.style.setProperty("--lg-o", st.o);
-      node.el.style.setProperty("--lg-y", st.y);
-      node.el.style.setProperty("--lg-s", st.s);
-      node.el.style.setProperty("--lg-r", st.r);
+  function syncSurfaceVisualDataset() {
+    if (document.visibilityState === "hidden") {
+      root.dataset.surfaceVisual = "idle";
+    } else if (root.dataset.surfaceVisual === "idle") {
+      // YAQMC 宿主在窗口重新可见时会清掉 idle；独立页面自己清，否则隐藏一次后
+      // 时钟永远停在冻结态。
+      delete root.dataset.surfaceVisual;
     }
   }
 
-  /* ---------- 行元素 ---------- */
+  function subscribeSurfaceVisualActive(onChange) {
+    const notify = () => {
+      syncSurfaceVisualDataset();
+      onChange();
+    };
+    syncSurfaceVisualDataset();
+    document.addEventListener("visibilitychange", notify);
+    window.addEventListener("yaqmc-surface-visual", notify);
+    return () => {
+      document.removeEventListener("visibilitychange", notify);
+      window.removeEventListener("yaqmc-surface-visual", notify);
+    };
+  }
 
-  /**
-   * 一行 = base / stroke / scan 三层同文本叠加。
-   *   base   底色（未唱到的那部分）
-   *   stroke 外描边（垫在底下，内半边被 base 盖住，剩下的就是一圈干净的边）
-   *   scan   渐变高亮（background-clip:text + clip-path 从左露出）
-   * 三层文本必须完全一致，否则逐字裁剪会错位。
-   */
-  function makeRow(text, trans, index, credit, sourceLine) {
-    const row = document.createElement("div");
-    row.className = "row";
-    row.dataset.index = String(index);
+  function drivePercentageClock(node, property, from01, remainingMs, maxDurationMs = MAX_CSS_CLOCK_MS) {
+    if (!node) return;
+    const from = `${Math.max(0, Math.min(1, from01)) * 100}%`;
+    node.style.transition = "none";
+    node.style.setProperty(property, from);
+    void node.offsetWidth;
+    if (
+      !surfaceVisualActive() ||
+      !Number.isFinite(remainingMs) ||
+      remainingMs <= 16 ||
+      remainingMs > maxDurationMs
+    )
+      return;
+    node.style.transition = `${property} ${Math.round(remainingMs)}ms linear`;
+    node.style.setProperty(property, "100%");
+  }
 
-    const line = document.createElement("span");
-    line.className = "line";
-    // 逐字流光：正文歌词和词/曲这类署名行都走同一套三层结构，
-    // 排版才一致（署名行的演出由 fluxAdopt 的 credit 分支收着，见 creditCharState）。
-    // 只有拿不到 sourceLine 的兜底行（占位/旧版歌词）才回到 base/stroke/scan 三层扫描。
-    if (sourceLine) {
-      row.__fluxNodes = buildFluxLine(line, sourceLine, text);
-    } else {
-      for (const layer of ["line-base", "line-stroke", "line-scan"]) {
-        const span = document.createElement("span");
-        span.className = layer;
-        if (layer === "line-scan") span.setAttribute("aria-hidden", "true");
-        span.textContent = text;
-        line.appendChild(span);
+  function freezePercentageClock(node, property, value01) {
+    if (!node) return;
+    node.style.transition = "none";
+    node.style.setProperty(property, `${Math.max(0, Math.min(1, value01)) * 100}%`);
+  }
+
+  /* ============================================================
+     YAQMC lyrics-timing.ts + lyrics-surface-runtime.ts：游标与投影
+     ============================================================ */
+
+  function effectiveLineEnd(doc, lineIndex) {
+    const line = doc.lines[lineIndex];
+    if (!line) return 0;
+    if (line.endMs !== null && line.endMs !== undefined) return line.endMs;
+    const nextTimedLine = doc.lines
+      .slice(lineIndex + 1)
+      .find((candidate) => candidate.startMs !== null && candidate.startMs !== undefined);
+    return nextTimedLine ? nextTimedLine.startMs : Number.POSITIVE_INFINITY;
+  }
+
+  function nextLyricBoundaryMs(doc, rawPositionMs) {
+    if (!doc || doc.syncMode === "unsynchronized" || !Number.isFinite(rawPositionMs)) return null;
+    const offsetMs = doc.metadata.offsetMs;
+    const lyricTimeMs = rawPositionMs - offsetMs;
+    let nextBoundary = Number.POSITIVE_INFINITY;
+    const consider = (boundary) => {
+      if (Number.isFinite(boundary) && boundary > lyricTimeMs && boundary < nextBoundary) {
+        nextBoundary = boundary;
+      }
+    };
+    doc.lines.forEach((line, lineIndex) => {
+      if (line.startMs !== null && line.startMs !== undefined) consider(line.startMs);
+      consider(effectiveLineEnd(doc, lineIndex));
+      line.words.forEach((word) => {
+        consider(word.startMs);
+        consider(word.endMs);
+      });
+    });
+    if (!Number.isFinite(nextBoundary)) return null;
+    const rawBoundary = nextBoundary + offsetMs;
+    return Number.isFinite(rawBoundary) ? rawBoundary : null;
+  }
+
+  function selectLyricCursor(doc, rawPositionMs) {
+    if (!doc || doc.syncMode === "unsynchronized") {
+      return { lineIndex: -1, wordIndex: -1, line: null, word: null };
+    }
+    const positionMs = rawPositionMs - doc.metadata.offsetMs;
+    const lineIndex = doc.lines.findIndex((line, index) => {
+      if (line.startMs === null || line.startMs === undefined) return false;
+      return positionMs >= line.startMs && positionMs < effectiveLineEnd(doc, index);
+    });
+    if (lineIndex < 0) return { lineIndex: -1, wordIndex: -1, line: null, word: null };
+    const line = doc.lines[lineIndex] || null;
+    if (!line) return { lineIndex: -1, wordIndex: -1, line: null, word: null };
+    const wordIndex = line.words.findIndex(
+      (word) => positionMs >= word.startMs && positionMs < word.endMs
+    );
+    return {
+      lineIndex,
+      wordIndex,
+      line,
+      word: wordIndex >= 0 ? line.words[wordIndex] || null : null,
+    };
+  }
+
+  function wordProgress(word, positionMs) {
+    const duration = Math.max(1, word.endMs - word.startMs);
+    return Math.max(0, Math.min(1, (positionMs - word.startMs) / duration));
+  }
+
+  function projectSurfaceLyrics(doc, positionMs, timingOffsetMs) {
+    if (!doc) return { current: null, next: null, wordIndex: -1 };
+    const cursor = selectLyricCursor(doc, positionMs + timingOffsetMs);
+    if (!cursor.line && doc.syncMode !== "unsynchronized") {
+      // 行与行之间的空隙（yrc 显式行尾）：保留刚唱完的那一行，逐字全部完成。
+      const lyricPositionMs = positionMs + timingOffsetMs - doc.metadata.offsetMs;
+      let previousLineIndex = -1;
+      for (let index = 0; index < doc.lines.length; index += 1) {
+        const startMs = doc.lines[index] && doc.lines[index].startMs;
+        if (startMs !== null && startMs !== undefined && startMs <= lyricPositionMs) {
+          previousLineIndex = index;
+        }
+      }
+      if (previousLineIndex >= 0) {
+        const previous = doc.lines[previousLineIndex] || null;
+        return {
+          current: previous,
+          next: doc.lines[previousLineIndex + 1] || null,
+          wordIndex: previous ? previous.words.length : -1,
+        };
       }
     }
-    row.appendChild(line);
-
-    if (trans) {
-      const transEl = document.createElement("span");
-      transEl.className = "trans";
-      transEl.textContent = trans;
-      row.appendChild(transEl);
-      row.classList.add("has-trans");
-    }
-
-    if (credit) row.classList.add("is-credit");
-    return row;
+    return {
+      current: cursor.line,
+      next: cursor.lineIndex >= 0 ? doc.lines[cursor.lineIndex + 1] || null : null,
+      wordIndex: cursor.wordIndex,
+    };
   }
 
-  /** 单行模式：页面上永远只有一行，它就是当前句。 */
-  function syncRowClasses() {
-    const rows = Array.from(track.children);
-    rows.forEach((row, index) => {
-      const active = index === 0;
-      row.classList.toggle("is-active", active);
-      row.classList.remove("is-done");
-      if (!active) row.style.removeProperty("--lg-scan");
-    });
-  }
+  /* ============================================================
+     YAQMC lyrics-presentation.ts：shouldShowLyricSecondary
+     ============================================================ */
 
-  function lineAt(index) {
-    if (index < 0 || index >= lines.length) return null;
-    return lines[index] || null;
-  }
+  /** A letter outside the Latin script (Han, kana, Hangul, Cyrillic, Thai…); marks and punctuation never count. */
+  const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
 
-  function sigOf(frame) {
-    return [
-      frame.trackId,
-      frame.currentLineIndex,
-      frame.current,
-      frame.currentTrans,
-      frame.prev,
-      frame.prevTrans,
-      frame.next,
-      frame.nextTrans,
-    ].join("\u0001");
-  }
-
-  /** 重建唯一的当前句。单行模式下轨道里永远只有一个 .row。 */
-  function renderRows(frame) {
-    const signature = sigOf(frame);
-    if (track.dataset.sig === signature && track.children.length === 1) return;
-
-    const index = frame.currentLineIndex;
-    const line = lineAt(index);
-    const row = makeRow(frame.current || "", frame.currentTrans || "", index, Boolean(line && line.credit), line);
-
-    track.replaceChildren(row);
-    track.style.transition = "none";
-    track.style.transform = "translate3d(0, 0, 0)";
-    track.dataset.sig = signature;
-    syncRowClasses();
-    fitAllRows();
-    // 新建的行若是逐字流光，立刻接管并在当前位置画一遍，
-    // 免得首帧十个字全停在 --g:0 的暗态，等下一拍才亮。
-    if (row.__fluxNodes) {
-      fluxAdopt(row, index);
-      paintFlux(positionNow());
-    } else {
-      fluxReset();
-    }
-  }
-
-  function renderPlaceholder(message) {
-    fluxReset();
-    track.replaceChildren();
-    track.dataset.sig = "";
-    track.style.transition = "none";
-    track.style.transform = "translate3d(0, 0, 0)";
-    placeholder.textContent = message;
-    placeholder.classList.add("is-visible");
-  }
-
-  function clearPlaceholder() {
-    placeholder.classList.remove("is-visible");
-  }
-
-  /* ---------- 转场执行器（供 Planner / Coordinator 调用） ---------- */
-
-  function commit(frame) {
-    if (!frame) return;
-    if (frame.scene === "placeholder") {
-      renderPlaceholder(frame.message || "");
-      return;
-    }
-    clearPlaceholder();
-    renderRows(frame);
-  }
-
-  function executePatch(frame) {
-    // 什么都没变，只是播放进度在走：进度由 paintScan 每帧直接写，
-    // 这里不需要动 DOM（动了反而会让当前句闪一下）。
-    if (frame.scene === "lyrics") track.dataset.sig = sigOf(frame);
-  }
-
-  function executeReplace(frame) {
-    if (frame.scene === "placeholder") {
-      renderPlaceholder(frame.message || "");
-      return;
-    }
-    clearPlaceholder();
-    renderRows(frame);
+  function comparableLyricText(value) {
+    return String(value).normalize("NFC").replace(/\s+/gu, " ").trim().toLocaleLowerCase();
   }
 
   /**
-   * 换句。
-   *
-   * 之前这里是一整套三行滚动：底部补「下下句」、轨道上移一行、再删掉顶部那行。
-   * 用户要求「只显示一行」之后，轨道里永远只有一行，滚动没有物理意义（视觉上
-   * 就是整行上下抽动一下），所以整段翻滚逻辑删掉，换句 = 一次快速的淡出淡入。
-   *
-   * 为什么还留着 executeRoll 这个名字：lyrics-presentation.js 的 Planner 会按
-   * 行号差派发 roll 转场，这个入口必须存在。把动画放在这里，Planner 一行不用改。
+   * `show` only reveals provider data; it never generates text. `auto` hides a romanization of
+   * Latin-script lines (English, Vietnamese with its tone marks, …) because it would be redundant.
    */
-  function executeRoll(frame, extra) {
-    const durationMs = Math.max(0, Number(extra && extra.durationMs) || 0);
-    if (durationMs <= 0) {
-      executeReplace(frame);
-      return null;
-    }
-
-    // 淡出 → 换内容 → 淡入。用 executing 类而不是直接写 style：CSS 那边能统一
-    // 处理 prefers-reduced-motion（用户关掉动效时只看得到干净的换句）。
-    viewport.classList.add("is-rolling");
-    window.requestAnimationFrame(() => {
-      executeReplace(frame);
-      window.requestAnimationFrame(() => viewport.classList.remove("is-rolling"));
-    });
-    return (finish) => {
-      // 比原来的滚动短：换句越快，和歌曲的咬合越准，长动画会让人觉得歌词慢半拍。
-      window.setTimeout(finish, Math.min(180, durationMs));
-    };
+  function shouldShowLyricSecondary(mode, value, primary, kind) {
+    if (!value || !String(value).trim() || mode === "hide") return false;
+    if (comparableLyricText(value) === comparableLyricText(primary)) return false;
+    if (mode === "show") return true;
+    return kind === "translation" || NON_LATIN_LETTER.test(primary);
   }
 
-  /** 场景切换（歌词 ↔ 占位、切歌）：整层淡出淡入，不做翻滚。 */
-  function executeLayer(frame, extra) {
-    const durationMs = Math.max(140, Math.min(300, Number(extra && extra.durationMs) || 300));
-    viewport.classList.add("is-layer-switching");
-    // 先让淡出跑起来，再换内容：这一帧的可见度最低，换内容看不出跳变。
-    window.requestAnimationFrame(() => {
-      executeReplace(frame);
-      window.requestAnimationFrame(() => viewport.classList.remove("is-layer-switching"));
-    });
-    return (finish) => {
-      window.setTimeout(finish, durationMs);
-    };
-  }
-
-  function executeReset(frame) {
-    viewport.classList.remove("is-rolling", "is-layer-switching");
-    executeReplace(frame);
-    fitAllRows();
-  }
-
-  const coordinator = PRESENTATION
-    ? PRESENTATION.createCoordinator({
-        reducedMotion: () => reducedMotion,
-        commit,
-        executePatch,
-        executeReplace,
-        executeRoll,
-        executeLayer,
-        executeReset,
-      })
-    : null;
-
-  /* ---------- 播放状态：锚点 + 本地时钟外推 ---------- */
+  /* ============================================================
+     播放状态：锚点 + 本地时钟外推（沿用一起听旧版桌面歌词）
+     ============================================================ */
 
   const playback = {
     current: null,
@@ -512,16 +292,14 @@
     duration: 0,
     local: 0,
     sourceName: "",
-    // 服务端时间基准：与 tv.js 一致，外推只依赖本机单调时钟，
-    // 不再假设两端 Date.now() 相等（局域网机器时钟偏差很常见）。
+    // r79 · 控制台上传的自定义默认专辑封面 URL（没设置时为空串）：歌曲没封面时岛封面用它
+    defaultCoverUrl: "",
+    // 服务端时间基准：外推只依赖本机单调时钟，不假设两端 Date.now() 相等。
     serverTime: 0,
     syncedAt: 0,
   };
 
-  let lines = [];
-  let lyricKey = "";
-  let lyricAttempts = 0;
-  let lyricRetryTimer = 0;
+  let stateLoaded = false;
   let lastUpdatedAt = 0;
 
   function itemKey(item) {
@@ -532,58 +310,120 @@
    * 时间锚点：服务端给 position，本地给单调时钟。
    * 服务端每次播放状态变化都会刷新 updatedAt 并广播，SSE 一到就重设锚点；
    * 两次广播之间用 performance.now() 外推，所以歌词不会卡在整秒上。
-   * （windows-app\LyricClient.cs 与 TaskbarLyrics 的 SMTC 外推是同一套做法。）
    */
   function positionNow() {
     if (playback.status !== "playing") return playback.position;
     // 睡眠 / 后台节流期间 performance.now() 继续走，drift 可能到几百秒，
-    // 不夹住会把歌词直接钳到片尾。4s 与 lag 的门槛一致。
-    const drift = Math.min(4, Math.max(0, (performance.now() - playback.local) / 1000));
+    // 不夹住会把歌词直接钳到片尾。门槛 8s（> 一个心跳周期）。
+    const drift = Math.min(8, Math.max(0, (performance.now() - playback.local) / 1000));
     let position = playback.position + drift;
     if (playback.duration > 0) position = Math.min(position, playback.duration);
     return position;
   }
 
+  function isPlaying() {
+    return playback.status === "playing";
+  }
+
+  function estimatedPositionMs() {
+    return Math.max(0, positionNow() * 1000);
+  }
+
+  /* ============================================================
+     歌词文档：一起听 lyrics.js（秒）→ YAQMC LyricDocument（毫秒）
+     ============================================================ */
+
+  let surfaceDocument = null;
+  let docRevision = 0;
+  let lyricKey = "";
+  let lyricAttempts = 0;
+  let lyricRetryTimer = 0;
+
+  function assignDocument(doc) {
+    surfaceDocument = doc;
+    docRevision += 1;
+  }
+
+  function buildDocument(parsedLines, key) {
+    const lines = [];
+    for (let index = 0; index < parsedLines.length; index += 1) {
+      const src = parsedLines[index] || {};
+      const text = String(src.text || "");
+      if (!text.trim()) continue;
+      const startMs = Math.max(0, Math.round((Number(src.time) || 0) * 1000));
+      const rawEnd = Math.round((Number(src.end) || 0) * 1000);
+      const endMs = rawEnd > startMs ? rawEnd : null;
+      const words = [];
+      // 署名行（作词/作曲/编曲…）没有逐字时间轴：整行文本渲染，和 YAQMC 的行级行一致。
+      if (!src.credit && Array.isArray(src.words)) {
+        for (const raw of src.words) {
+          const seg = String((raw && raw.text) || "");
+          if (!seg) continue;
+          let ws = Math.round(Number(raw.start) * 1000);
+          let we = Math.round(Number(raw.end) * 1000);
+          if (!Number.isFinite(ws) || ws < 0) ws = startMs;
+          if (!Number.isFinite(we) || we < ws) we = ws;
+          words.push({ text: seg, startMs: ws, endMs: we });
+        }
+      }
+      lines.push({
+        id: `${key}#${lines.length}`,
+        text,
+        startMs,
+        endMs,
+        words,
+        translation: src.trans ? String(src.trans) : undefined,
+        romanization: undefined,
+        credit: Boolean(src.credit),
+      });
+    }
+    return {
+      songId: key,
+      // lyrics.js 给非署名行补了伪逐字（estimateWords），有 words 就按逐字路径渲染。
+      syncMode: lines.some((line) => line.words.length) ? "word" : "line",
+      metadata: { offsetMs: 0 },
+      lines,
+    };
+  }
+
   function applyState(state) {
     if (!state || typeof state !== "object") return;
+    const firstState = !stateLoaded;
+    stateLoaded = true;
     const pb = state.playback || {};
     const current = pb.current || null;
     const key = itemKey(current);
+    const prevStatus = playback.status;
 
     playback.current = current;
     playback.status = String(pb.status || "idle");
     playback.duration = Math.max(0, Number(pb.duration) || 0);
     playback.sourceName = String(state.sourceName || "");
-    // serverTime 与 position/startedAt 来自同一台机器，用它做对时锚点。
+    const nextDefaultCover = String(state.defaultCoverUrl || "");
+    const defaultCoverChanged = nextDefaultCover !== playback.defaultCoverUrl;
+    playback.defaultCoverUrl = nextDefaultCover;
     const serverNow = Number(state.serverTime) || 0;
     if (serverNow) {
       playback.serverTime = serverNow;
       playback.syncedAt = Date.now();
     }
 
-    // 时间锚点只在 updatedAt 严格变新时才重设。
-    // 为什么要这条：/api/state 首次拉取与随手的第一次 SSE 往往带同一份
-    // playback（同一个 updatedAt），若无条件重设，第二次会把锚点按旧 position
-    // 重新钉一遍，歌词就往后跳一下。同理乱序/重复投递也用它挡掉。
-    // 没有 updatedAt 的旧数据（值 0）不做限制，保持兼容。
+    // 时间锚点只在 updatedAt 严格变新时才重设：/api/state 首次拉取与第一次 SSE
+    // 往往带同一份 playback，无条件重设会把歌词往后跳一下。
     const updatedAt = Number(pb.updatedAt) || 0;
     const freshAnchor = updatedAt <= 0 || updatedAt > lastUpdatedAt;
     if (updatedAt > 0) lastUpdatedAt = updatedAt;
 
     if (freshAnchor) {
       let position = Math.max(0, Number(pb.position) || 0);
-      // 服务端广播里的 position 是「主机上次上报时的位置」，本身就滞后了一个
-      // 上报周期。用 updatedAt 把这截延迟补回来，否则歌词恒慢半拍。
-      // 只补 4 秒以内的：隔了很久才收到的旧广播不能当成「刚播到那儿」。
+      // 服务端广播里的 position 是主机上次上报时的位置，用 updatedAt 补回报延迟。
       if (playback.status === "playing" && updatedAt > 0) {
-        // 用服务端自己的时钟算往返滞后，机器时钟不同步时也不会补错。
         const lag = playback.serverTime
           ? (playback.serverTime + (Date.now() - playback.syncedAt) - updatedAt) / 1000
           : (Date.now() - updatedAt) / 1000;
-        if (lag > 0 && lag < 4) position += lag;
+        if (lag > 0 && lag < 8) position += lag;
       }
-      // 开播头几秒主机的 position 可能还是 0，用 startedAt 补一下，
-      // 否则第一句歌词会晚一两秒才亮起来。
+      // 开播头几秒主机的 position 可能还是 0，用 startedAt 补一下。
       if (playback.status === "playing" && position <= 0 && Number(pb.startedAt) > 0) {
         const nowOnServer = playback.serverTime
           ? playback.serverTime + (Date.now() - playback.syncedAt)
@@ -598,7 +438,7 @@
 
     if (key !== lyricKey) {
       lyricKey = key;
-      lines = [];
+      assignDocument(null);
       lyricAttempts = 0;
       if (lyricRetryTimer) {
         window.clearTimeout(lyricRetryTimer);
@@ -606,10 +446,18 @@
       }
       void loadLyrics(current, key);
     }
+
+    if (freshAnchor || playback.status !== prevStatus || firstState || defaultCoverChanged) {
+      refreshProjection(true);
+      scheduleBoundary();
+    }
   }
 
   async function loadLyrics(item, expectedKey) {
-    if (!item || item.type !== "music") return;
+    if (!item || item.type !== "music") {
+      refreshProjection(true);
+      return;
+    }
     let data = null;
     try {
       const response = await fetch("/api/lyrics", {
@@ -641,214 +489,601 @@
       parsed = null;
     }
 
-    lines = parsed && Array.isArray(parsed.lines) ? parsed.lines : [];
-    track.dataset.sig = "";
-    placeholder.dataset.message = "";
+    const rawLines = parsed && Array.isArray(parsed.lines) ? parsed.lines : [];
+    assignDocument(rawLines.length ? buildDocument(rawLines, expectedKey) : null);
 
     // 平台偶尔要过几秒才有词，网络临时失败也一样，给两次重试机会（3 × 6s ≈ 18s）。
-    if ((!lines.length || !data) && lyricAttempts < 3) {
+    if ((!rawLines.length || !data) && lyricAttempts < 3) {
       lyricAttempts += 1;
       lyricRetryTimer = window.setTimeout(() => {
         lyricRetryTimer = 0;
         if (lyricKey === expectedKey) void loadLyrics(item, expectedKey);
       }, 6000);
     }
+
+    refreshProjection(true);
+    scheduleBoundary();
   }
 
-  /* ---------- 组帧 + 绘制循环 ---------- */
+  /* ============================================================
+     表面渲染（对应 DesktopSurface / SurfaceLine / SurfaceWord）
+     ============================================================ */
 
-  function buildFrame(position) {
-    const current = playback.current;
-    if (!current) {
-      return { scene: "placeholder", message: "♫ 还没有播放的歌曲，在影院里点一首歌", trackId: "" };
-    }
-    if (!lines.length) {
-      const label = [current.sourceName || "音乐", current.title || ""].filter(Boolean).join(" · ");
-      return {
-        scene: "placeholder",
-        message: label ? `${label} · 暂无同步歌词` : "暂无同步歌词",
-        trackId: lyricKey,
-      };
-    }
+  let surfaceProjection = { current: null, next: null, wordIndex: -1 };
+  let wordNodes = [];
+  let wordAnimations = [];
+  let renderedSig = "";
+  let lastPlaying = null;
 
-    let active = -1;
-    try {
-      if (LYRICS && typeof LYRICS.activeLineIndex === "function") {
-        active = Number(LYRICS.activeLineIndex(lines, position, 0.15));
+  const PRESENTATION_OFFSET_MS = 0; // YAQMC lyrics.timingOffsetMs（一起听不设全局偏移）
+  const WORD_EFFECT_JUMP = true; // YAQMC 默认 wordEffect: 'jump'（逐字跳动）
+
+  function lineIndexOf(line) {
+    if (!surfaceDocument || !line) return -1;
+    return surfaceDocument.lines.indexOf(line);
+  }
+
+  function contentSig() {
+    const cur = surfaceProjection.current;
+    const nxt = surfaceProjection.next;
+    return [
+      docRevision,
+      prefs.lineMode,
+      prefs.locked ? "1" : "0",
+      lineIndexOf(cur),
+      prefs.lineMode === "double" ? lineIndexOf(nxt) : -1,
+      cur ? cur.translation || "" : "",
+      nxt && prefs.lineMode === "double" ? nxt.translation || "" : "",
+    ].join("\u0001");
+  }
+
+  function cancelWordAnimations() {
+    for (const animation of wordAnimations) {
+      try {
+        animation.cancel();
+      } catch {}
+    }
+    wordAnimations = [];
+  }
+
+  function buildLineElement(line, active) {
+    const el = document.createElement("span");
+    el.className = "lyrics-surface__line";
+    if (active) el.dataset.active = "true";
+    el.dataset.lineId = line.id;
+
+    const primary = document.createElement("span");
+    primary.className = "lyrics-surface__primary";
+    const useWords =
+      active && surfaceDocument && surfaceDocument.syncMode === "word" && line.words.length > 0;
+    if (useWords) {
+      for (const word of line.words) {
+        const node = document.createElement("span");
+        node.className = "surface-word";
+        node.style.setProperty("--word-progress", "0%");
+        const base = document.createElement("span");
+        base.textContent = word.text;
+        const overlay = document.createElement("span");
+        overlay.setAttribute("aria-hidden", "true");
+        overlay.textContent = word.text;
+        node.append(base, overlay);
+        primary.appendChild(node);
+        wordNodes.push({ node, word });
       }
-    } catch {
-      active = -1;
+    } else {
+      primary.textContent = line.text;
     }
-    if (!Number.isFinite(active) || active < 0) active = 0;
-    if (active >= lines.length) active = lines.length - 1;
+    el.appendChild(primary);
 
-    const line = lines[active] || {};
-    const prev = lines[active - 1] || {};
-    const next = lines[active + 1] || {};
-
-    let scan = null;
-    try {
-      scan = PRESENTATION ? PRESENTATION.wordScanProgress(line, position) : null;
-    } catch {
-      scan = null;
+    if (shouldShowLyricSecondary("auto", line.translation, line.text, "translation")) {
+      const small = document.createElement("small");
+      small.textContent = line.translation;
+      el.appendChild(small);
     }
-
-    const start = Number(line.time) || 0;
-    const end = Number(line.end) || start;
-    return {
-      scene: "lyrics",
-      trackId: lyricKey,
-      currentLineIndex: active,
-      // 单行模式：上下句仍然照常算出来（调试和后续扩展要用），
-      // 但渲染层只看 current，轨道里也只有一行。
-      prev: prev.text || "",
-      current: line.text || "",
-      next: next.text || "",
-      prevTrans: prev.trans || "",
-      currentTrans: line.trans || "",
-      nextTrans: next.trans || "",
-      lineProgress: end > start ? (position - start) / (end - start) : 0,
-      wordScanProgress: scan,
-      singleLine: true,
-    };
+    return el;
   }
 
-  let lastSignature = "";
-  let rafId = 0;
-
-  /**
-   * 逐字填充只写一个 CSS 变量，不动 DOM 结构、不触发重排。
-   * 没有逐字时间轴（普通 LRC）时直接给 100%，当前句整体是渐变高亮
-   * —— 和 windows-app\LyricsForm.cs 里当前句用 LinearGradientBrush 一致。
-   */
-  function paintScan(frame) {
-    if (frame.scene !== "lyrics") return;
-    // 单行模式：当前句就是轨道里唯一那一行。
-    const activeRow = track.children[0];
-    if (!activeRow || activeRow.dataset.index !== String(frame.currentLineIndex)) return;
-    // 逐字流光句：交给 paintFlux，逐帧写每个字的 --lg-g/o/y/s/r。
-    // 不是流光句（普通 LRC / 署名行）：沿用原来的 clip-path 扫描。
-    if (activeRow.__fluxNodes) {
-      if (fluxActive && fluxActive.row !== activeRow) fluxAdopt(activeRow, frame.currentLineIndex);
-      paintFlux(positionNow());
+  function renderContent() {
+    cancelWordAnimations();
+    wordNodes = [];
+    const cur = surfaceProjection.current;
+    const nxt = surfaceProjection.next;
+    if (!cur) {
+      // r78 · 没歌 / 暂无同步歌词时留空：不再画占位文案（用户要求删掉默认没歌时显示的文字）
+      content.replaceChildren();
+      scheduleSurfaceFit();
       return;
     }
-    const scan = frame.wordScanProgress;
-    activeRow.style.setProperty("--lg-scan", scan === null ? "100%" : `${(scan * 100).toFixed(2)}%`);
-  }
-
-  function tick() {
-    rafId = window.requestAnimationFrame(tick);
-    if (document.hidden) return;
-    if (!coordinator) return;
-
-    const position = positionNow();
-    const frame = buildFrame(position);
-    const signature = `${frame.scene}\u0001${frame.trackId}\u0001${frame.currentLineIndex}\u0001${frame.message}\u0001${frame.current}\u0001${frame.currentTrans}\u0001${frame.prev}\u0001${frame.next}`;
-    if (signature !== lastSignature) {
-      lastSignature = signature;
-      coordinator.push(frame);
+    const frag = document.createDocumentFragment();
+    frag.appendChild(buildLineElement(cur, true));
+    if (prefs.lineMode === "double" && nxt && nxt !== cur) {
+      frag.appendChild(buildLineElement(nxt, false));
     }
-    paintScan(frame);
+    content.replaceChildren(frag);
+    applyWords();
+    // 内容换了就重新量一遍字号（换句 / 换行数 / 切单双行都走这里）
+    scheduleSurfaceFit();
   }
 
-  /* ---------- 拖拽 / 缩放 ---------- */
+  /** 对应 SurfaceWord 的 useEffect(apply)：按当前位置给每个字定态、驱动 CSS 时钟与上浮。 */
+  function applyWords() {
+    cancelWordAnimations();
+    if (!wordNodes.length) return;
+    const docOffsetMs =
+      surfaceDocument && surfaceDocument.metadata ? surfaceDocument.metadata.offsetMs : 0;
+    const position = estimatedPositionMs() + PRESENTATION_OFFSET_MS - docOffsetMs;
+    const playing = isPlaying();
+    const visualActive = surfaceVisualActive();
+    const jump = WORD_EFFECT_JUMP && !prefersReducedMotion();
+    for (const { node, word } of wordNodes) {
+      const progress = position >= word.endMs ? 1 : wordProgress(word, position);
+      node.dataset.state =
+        progress >= 1 ? "complete" : position >= word.startMs ? "current" : "future";
+      const remaining = Math.max(0, word.endMs - position);
+      if (node.dataset.state !== "current" || !playing || !visualActive) {
+        freezePercentageClock(node, "--word-progress", progress);
+      } else {
+        drivePercentageClock(
+          node,
+          "--word-progress",
+          progress,
+          remaining,
+          word.endMs - word.startMs
+        );
+      }
+      if (
+        jump &&
+        visualActive &&
+        node.dataset.state === "current" &&
+        typeof node.animate === "function"
+      ) {
+        const animation = node.animate(
+          [
+            { transform: "translateY(0)" },
+            { transform: "translateY(-0.1em)", offset: 0.35 },
+            { transform: "translateY(0)" },
+          ],
+          { duration: Math.max(1, word.endMs - word.startMs), easing: "ease-in-out" }
+        );
+        animation.currentTime = Math.max(0, position - word.startMs);
+        if (!playing) animation.pause();
+        wordAnimations.push(animation);
+      }
+    }
+  }
 
-  let pointer = null;
+  function refreshProjection(force) {
+    const positionMs = estimatedPositionMs();
+    const projected = projectSurfaceLyrics(surfaceDocument, positionMs, PRESENTATION_OFFSET_MS);
+    const wordChanged = projected.wordIndex !== surfaceProjection.wordIndex;
+    surfaceProjection = projected;
+    const playing = isPlaying();
+    updateToggleIcon(playing);
+    // r72 · 歌词岛（桌面样式下 isIslandMode() 为 false，直接返回，不碰 DOM）
+    updateIsland();
+    const sig = contentSig();
+    if (sig !== renderedSig) {
+      renderedSig = sig;
+      renderContent();
+      lastPlaying = playing;
+      return;
+    }
+    if (force || wordChanged || playing !== lastPlaying) {
+      applyWords();
+    }
+    lastPlaying = playing;
+  }
 
-  function beginPointer(event, mode) {
-    if (event.button !== 0) return;
-    if (prefs.locked) return;
-    pointer = { mode, id: event.pointerId, moved: false };
+  /* ---------- 边界定时器：到下一个行/字边界再重算（YAQMC useProjectedLyrics） ---------- */
+
+  let boundaryTimer = 0;
+
+  function scheduleBoundary() {
+    if (boundaryTimer) {
+      window.clearTimeout(boundaryTimer);
+      boundaryTimer = 0;
+    }
+    if (!surfaceDocument || !isPlaying() || !surfaceVisualActive()) return;
+    const rawPositionMs = estimatedPositionMs() + PRESENTATION_OFFSET_MS;
+    const rawBoundary = nextLyricBoundaryMs(surfaceDocument, rawPositionMs);
+    if (rawBoundary === null) return;
+    const delayMs = Math.min(500, Math.max(16, rawBoundary - rawPositionMs + 8));
+    boundaryTimer = window.setTimeout(() => {
+      boundaryTimer = 0;
+      refreshProjection(false);
+      scheduleBoundary();
+    }, delayMs);
+  }
+
+  /* ============================================================
+     YAQMC useSurfaceHover + visibleSurfaceInteractionState
+     ============================================================ */
+
+  let hovered = false;
+  let leaveTimer = 0;
+
+  function cancelLeave() {
+    if (leaveTimer !== 0) {
+      window.clearTimeout(leaveTimer);
+      leaveTimer = 0;
+    }
+  }
+
+  function interactive() {
+    return !prefs.locked;
+  }
+
+  function pointerInsideSurface(clientX, clientY) {
+    let hit = null;
     try {
-      panel.setPointerCapture(event.pointerId);
-    } catch {}
-    postToHost({ type: "desklyrics", action: mode === "drag" ? "drag-begin" : "resize-begin" });
-    event.preventDefault();
+      hit = document.elementFromPoint(clientX, clientY);
+    } catch {
+      hit = null;
+    }
+    if (hit && (surface === hit || surface.contains(hit))) return true;
+    const rect = surface.getBoundingClientRect();
+    return (
+      clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+    );
   }
 
-  panel.addEventListener("pointerdown", (event) => {
-    if (event.target.closest(".resize-grip")) return;
-    beginPointer(event, "drag");
+  function interactionStateName() {
+    if (prefs.locked) return "visible-passive-locked";
+    return hovered ? "visible-interactive-hover" : "visible-interactive-idle";
+  }
+
+  function setHovered(next) {
+    const value = Boolean(next) && interactive();
+    if (value === hovered) return;
+    hovered = value;
+    applyInteractionState();
+  }
+
+  function confirmPointer(clientX, clientY) {
+    if (!interactive()) return false;
+    if (!pointerInsideSurface(clientX, clientY)) return false;
+    cancelLeave();
+    setHovered(true);
+    return true;
+  }
+
+  surface.addEventListener("pointerenter", (event) => {
+    confirmPointer(event.clientX, event.clientY);
+    cancelLeave();
+    if (interactive()) setHovered(true);
+  });
+  surface.addEventListener("pointermove", (event) => {
+    confirmPointer(event.clientX, event.clientY);
+  });
+  surface.addEventListener("pointerleave", (event) => {
+    const x = event.clientX;
+    const y = event.clientY;
+    cancelLeave();
+    leaveTimer = window.setTimeout(() => {
+      leaveTimer = 0;
+      if (pointerInsideSurface(x, y)) {
+        setHovered(true);
+        return;
+      }
+      setHovered(false);
+    }, 90);
+  });
+  window.addEventListener("pointermove", (event) => {
+    if (!interactive() || !hovered) return;
+    if (pointerInsideSurface(event.clientX, event.clientY)) {
+      cancelLeave();
+      setHovered(true);
+    }
   });
 
-  if (resizeGrip) {
-    resizeGrip.addEventListener("pointerdown", (event) => {
-      event.stopPropagation();
-      beginPointer(event, "resize");
+  /* ============================================================
+     控制条（YAQMC SurfaceControls）：只在 interactive 时挂载
+     ============================================================ */
+
+  let controls = null;
+
+  function svgIcon(name, size, fill, dataIcon) {
+    const attr =
+      `width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill ? "currentColor" : "none"}" ` +
+      `stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"` +
+      (dataIcon ? ` data-icon="${dataIcon}"` : "");
+    switch (name) {
+      case "grip":
+        return `<svg ${attr}><circle cx="12" cy="9" r="1"/><circle cx="19" cy="9" r="1"/><circle cx="5" cy="9" r="1"/><circle cx="12" cy="15" r="1"/><circle cx="19" cy="15" r="1"/><circle cx="5" cy="15" r="1"/></svg>`;
+      case "skip-back":
+        return `<svg ${attr}><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>`;
+      case "play":
+        return `<svg ${attr}><polygon points="6 3 20 12 6 21 6 3"/></svg>`;
+      case "pause":
+        return `<svg ${attr}><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg>`;
+      case "skip-forward":
+        return `<svg ${attr}><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>`;
+      case "lock":
+        return `<svg ${attr}><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+      case "settings":
+        return `<svg ${attr}><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>`;
+      case "close":
+        return `<svg ${attr}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+      default:
+        return "";
+    }
+  }
+
+  function controlButton(action, label, inner) {
+    return `<button type="button" class="icon-button icon-button--small yaqmc-no-drag" data-action="${action}" aria-label="${label}" title="${label}">${inner}</button>`;
+  }
+
+  function mountControls() {
+    if (controls) return;
+    controls = document.createElement("div");
+    controls.className = "lyrics-surface__controls yaqmc-no-drag";
+    controls.id = "controls";
+    controls.innerHTML = [
+      `<span class="lyrics-surface__drag yaqmc-drag" aria-hidden="true">${svgIcon("grip", 15, false)}</span>`,
+      controlButton("prev", "上一首", svgIcon("skip-back", 14, true)),
+      controlButton("toggle", "播放", svgIcon("pause", 14, false, "pause") + svgIcon("play", 14, true, "play")),
+      controlButton("next", "下一首", svgIcon("skip-forward", 14, true)),
+      controlButton("lock", "锁定为被动浮层", svgIcon("lock", 14, false)),
+      controlButton("settings", "设置", svgIcon("settings", 14, false)),
+      controlButton("close", "关闭", svgIcon("close", 14, false)),
+    ].join("");
+    surface.insertBefore(controls, surface.firstChild);
+    controls.addEventListener("click", onControlClick);
+    updateToggleIcon(isPlaying());
+  }
+
+  function unmountControls() {
+    if (!controls) return;
+    controls.removeEventListener("click", onControlClick);
+    controls.remove();
+    controls = null;
+  }
+
+  function updateToggleIcon(playing) {
+    // 桌面控制条与歌词岛控制条各有一枚播放/暂停键，一起更新。
+    for (const box of [controls, islandControls]) {
+      if (!box) continue;
+      const button = box.querySelector('[data-action="toggle"]');
+      if (!button) continue;
+      const pause = button.querySelector('[data-icon="pause"]');
+      const play = button.querySelector('[data-icon="play"]');
+      // SVGElement 没有 hidden IDL 属性（赋 .hidden 只会挂个 JS 属性，DOM 上没有
+      // hidden 特性，CSS 的 [hidden] 不生效）→ 直接增删 hidden 特性。
+      if (pause) pause.toggleAttribute("hidden", !playing);
+      if (play) play.toggleAttribute("hidden", playing);
+      const label = playing ? "暂停" : "播放";
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+  }
+
+  /** r72 · 歌词岛控制条（上一首 / 播放暂停 / 下一首 / 锁定）：静态挂在卡片展开层里，一次挂好。 */
+  function mountIslandControls() {
+    if (!islandControls || islandControls.childElementCount) return;
+    islandControls.innerHTML = [
+      controlButton("prev", "上一首", svgIcon("skip-back", 14, true)),
+      controlButton("toggle", "播放", svgIcon("pause", 14, false, "pause") + svgIcon("play", 14, true, "play")),
+      controlButton("next", "下一首", svgIcon("skip-forward", 14, true)),
+      controlButton("lock", "锁定为被动浮层", svgIcon("lock", 14, false)),
+    ].join("");
+    islandControls.addEventListener("click", onControlClick);
+    updateToggleIcon(isPlaying());
+  }
+
+  function onControlClick(event) {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const action = button.dataset.action;
+    if (action === "prev" || action === "toggle" || action === "next") {
+      postToHost({ type: "desklyrics", action });
+    } else if (action === "lock") {
+      setLocked(true);
+    } else if (action === "settings") {
+      postToHost({ type: "desklyrics", action: "settings" });
+    } else if (action === "close") {
+      postToHost({ type: "desklyrics", action: "close" });
+    }
+  }
+
+  function applyInteractionState() {
+    surface.dataset.interactionState = interactionStateName();
+    const inter = interactive();
+    surface.classList.toggle("lyrics-surface--interactive", inter);
+    // 桌面样式：解锁时挂 YAQMC SurfaceControls 悬浮控制条；歌词岛用自己的展开层控制条，
+    // 不挂桌面那套（否则 520 宽的小窗右上角会多出一排浮层按钮）。
+    if (inter && !isIslandMode()) {
+      mountControls();
+    } else {
+      unmountControls();
+    }
+    if (!inter) {
+      hovered = false;
+      cancelLeave();
+    }
+  }
+
+  /** r72 · 样式切换：给 #surface 换 desktop / island 类，显示或隐藏歌词岛。 */
+  function applySurfaceKind() {
+    const islandOn = isIslandMode();
+    surface.classList.toggle("lyrics-surface--island", islandOn);
+    surface.classList.toggle("lyrics-surface--desktop", !islandOn);
+    if (island) island.hidden = !islandOn;
+  }
+
+  /* ============================================================
+     偏好落地：样式变量 / 材质 / 交互状态
+     ============================================================ */
+
+  /** 对应 LyricsSurfaceApp 的内联 style：桌面歌词默认值（preferences.ts defaultSurface）。
+   *  r71：字号不再固定 30px —— 按窗口实际高度定基准：窗高 × 0.52 × 字号档位（旧版
+   *  measure() 同一公式，940×190 的默认窗下约 97px），上下留白随档位略收，给「大 / 特大」
+   *  留出长个子的空间。渲染完再由 fitSurfaceLines() 按整块高度 / 单句宽度逐级收字号。 */
+  const SURFACE_STAGE_PAD = 12; // .lyrics-surface--desktop 的 padding（CSS 同步）
+
+  function applySurfaceStyle() {
+    const scale = Math.max(0.5, Math.min(1.9, Number(prefs.fontScale) || 1));
+    const style = surfaceRoot.style;
+    style.setProperty("--surface-lyric-primary", "#FFFFFF");
+    style.setProperty("--surface-lyric-secondary", "#C7CBC2");
+    style.setProperty("--surface-font-family", "system-ui, -apple-system, BlinkMacSystemFont, sans-serif");
+    style.setProperty("--surface-text-align", "center");
+    if (isIslandMode()) {
+      // r72 · 歌词岛字号按 YAQMC 默认（r74 起主 24 / 译文 15 / 下一句 14px，见 desktop-lyrics.css）× 岛自己的
+      // 字号档位 islandFontScale，不跟窗口高度走（岛窗固定 520×156，不参与桌面样式的整块/单句自适应），
+      // 也不再乘桌面样式的 fontScale（r74：50% 的桌面档位会把岛词缩成 11px，用户反馈还是太小）。
+      const islandScale = Math.max(0.8, Math.min(1.9, Number(prefs.islandFontScale) || 1));
+      style.setProperty("--island-font-scale", String(islandScale));
+      // r79 · 档位变了要按新基准字号重新量长句（--island-line-fit / sub-fit / next-fit）
+      scheduleIslandFit(true);
+      return;
+    }
+    const height = surfaceRoot.clientHeight || window.innerHeight || 190;
+    const grow = Math.max(0, Math.min(0.4, scale - 1));
+    style.setProperty("--surface-pad-top", `${Math.round(16 - grow * 25)}px`);
+    style.setProperty("--surface-pad-bottom", `${Math.round(8 - grow * 12)}px`);
+    const base = Math.max(16, Math.min(220, height * 0.52 * scale));
+    style.setProperty("--surface-font-size", `${base.toFixed(2)}px`);
+    style.setProperty("--surface-secondary-font-size", `${(base * 0.52).toFixed(2)}px`);
+    scheduleSurfaceFit();
+  }
+
+  /* ---------- r71 · 字号自适应（fitSurfaceLines） ----------
+     旧版桌面歌词的观感是「一句大字横铺满整条窗」；YAQMC 默认 30px 在 940×190 的窗里
+     只有小小一条。这里保留 YAQMC 的排版与逐字效果，只把大小改成跟窗口走：
+       1. applySurfaceStyle() 给基准字号（窗高 × 0.52 × 档位）；
+       2. 整块内容（双行 / 带译文 / 档位开太大）高过可用高度 → 在内容上写 --stage-fit 等比缩；
+       3. 某一句比行宽还宽 → 给这一行写 --line-fit（译文单独一条 --small-fit）。
+     全程只写 CSS 变量，不换行、不裁字（fit 兜住后省略号就不会触发）。 */
+  let surfaceFitRaf = 0;
+
+  function scheduleSurfaceFit() {
+    if (surfaceFitRaf) return;
+    surfaceFitRaf = requestAnimationFrame(() => {
+      surfaceFitRaf = 0;
+      try {
+        fitSurfaceLines();
+      } catch {}
     });
   }
 
-  panel.addEventListener("pointermove", (event) => {
-    if (!pointer || event.pointerId !== pointer.id) return;
-    const dx = Number(event.movementX) || 0;
-    const dy = Number(event.movementY) || 0;
-    if (!dx && !dy) return;
-    pointer.moved = true;
-    postToHost({
-      type: "desklyrics",
-      action: pointer.mode === "drag" ? "drag-move" : "resize-move",
-      dx,
-      dy,
-    });
-  });
-
-  function endPointer(event) {
-    if (!pointer) return;
-    const mode = pointer.mode;
-    pointer = null;
-    try {
-      panel.releasePointerCapture(event.pointerId);
-    } catch {}
-    postToHost({ type: "desklyrics", action: mode === "drag" ? "drag-end" : "resize-end" });
-  }
-
-  panel.addEventListener("pointerup", endPointer);
-  panel.addEventListener("pointercancel", endPointer);
-
-  /* ---------- 右键菜单 ---------- */
-
-  const menu = document.createElement("div");
-  menu.className = "menu";
-  menu.hidden = true;
-  document.body.appendChild(menu);
-
-  function closeMenu() {
-    menu.hidden = true;
-    menu.replaceChildren();
-  }
-
-  function setLocked(locked) {
-    prefs.locked = Boolean(locked);
-    document.body.dataset.locked = prefs.locked ? "true" : "false";
-    postToHost({ type: "desklyrics", action: "lock", value: prefs.locked });
-  }
-
-  function changeFontScale(delta) {
-    const next = Math.max(0.5, Math.min(1.9, Number((prefs.fontScale + delta).toFixed(2))));
-    if (next === prefs.fontScale) return;
-    prefs.fontScale = next;
-    measure();
-    fitAllRows();
-    postToHost({ type: "desklyrics", action: "font-scale", value: next });
+  function fitSurfaceLines() {
+    if (!content) return;
+    if (isIslandMode()) return;
+    const lines = Array.from(content.querySelectorAll(".lyrics-surface__line"));
+    content.style.removeProperty("--stage-fit");
+    for (const line of lines) {
+      line.style.removeProperty("--line-fit");
+      const small = line.querySelector("small");
+      if (small) small.style.removeProperty("--small-fit");
+    }
+    // 1) 整块高度：.lyrics-surface--desktop 有 12px 内边距，内容区可用高 = 窗高 − 24。
+    //    padding 与行间距是定值不随字号缩，先从可用高里扣掉，剩下的按比例压字；
+    //    一次算准（旧版先量一次再乘一次，双行时第二次量还是略高一点点）。
+    const availH = surface.clientHeight - SURFACE_STAGE_PAD * 2;
+    const naturalH = content.offsetHeight;
+    if (availH > 0 && naturalH > availH + 0.5) {
+      const ccs = getComputedStyle(content);
+      const fixed =
+        (parseFloat(ccs.paddingTop) || 0) +
+        (parseFloat(ccs.paddingBottom) || 0) +
+        (parseFloat(ccs.rowGap) || 0) * Math.max(0, lines.length - 1);
+      const flexible = naturalH - fixed;
+      if (flexible > 0) {
+        const fit = Math.max(0.2, Math.min(1, ((availH - fixed) / flexible) * 0.997));
+        content.style.setProperty("--stage-fit", fit.toFixed(4));
+      }
+    }
+    // 2) 单行宽度：自然宽超过行宽（scrollWidth > clientWidth）就按比例收这一行；
+    //    --line-fit 挂在整行上（正句和译文一起缩），译文还放不下再单独写 --small-fit
+    const ratio = (el) => {
+      const avail = el.clientWidth;
+      const need = el.scrollWidth;
+      if (!(avail > 0) || !(need > avail + 0.5)) return 1;
+      return Math.max(0.22, (avail / need) * 0.992);
+    };
+    for (const line of lines) {
+      const primary = line.querySelector(".lyrics-surface__primary");
+      if (primary) {
+        const fit = ratio(primary);
+        if (fit < 1) line.style.setProperty("--line-fit", fit.toFixed(4));
+      }
+      const small = line.querySelector("small");
+      if (small) {
+        const fit = ratio(small);
+        if (fit < 1) small.style.setProperty("--small-fit", fit.toFixed(4));
+      }
+    }
   }
 
   /**
-   * 换材质档位。真正干活的是主进程（Win32 合成 + 圆角 region），
-   * 页面只做两件事：把当前档位写到 body[data-material] 上让 CSS 分支，
-   * 以及（solid 档）打开自己的半透明板。
-   *
-   * 为什么要 data-material：blur / acrylic 是系统在窗口底下合成的，
-   * 页面再叠一层 rgba 底色就等于「雾上加雾」，画面会整体发灰。
-   * 所以这三档必须让 CSS 底色退成完全透明。
+   * 材质：只有 solid 档由页面自己画板（YAQMC data-presentation-background +
+   * --surface-window-opacity）；blur / acrylic 是主进程原生合成，页面保持透明。
    */
   function applyMaterialToDom() {
     const material = MATERIALS.includes(prefs.material) ? prefs.material : "none";
     document.body.dataset.material = material;
-    // 只有 solid 档由页面自己画板；none 也不画。
-    panel.classList.toggle("has-bg", material === "solid");
-    const root = document.documentElement;
-    root.style.setProperty("--lg-panel-alpha", String(prefs.materialOpacity));
+    const opacity = Math.max(0, Math.min(1, Number(prefs.materialOpacity) || 0));
+    const backgroundOpacity = material === "solid" ? opacity : 0;
+    surfaceRoot.style.setProperty("--surface-window-opacity", String(backgroundOpacity));
+    if (backgroundOpacity > 0) surface.setAttribute("data-presentation-background", "");
+    else surface.removeAttribute("data-presentation-background");
+  }
+
+  function applyPrefs(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const wasLocked = prefs.locked;
+    const wasLineMode = prefs.lineMode;
+    const wasStyle = prefs.surfaceStyle;
+    if (typeof raw.locked === "boolean") prefs.locked = raw.locked;
+    if (typeof raw.hasBackground === "boolean") prefs.hasBackground = raw.hasBackground;
+    if (Number.isFinite(Number(raw.fontScale))) {
+      prefs.fontScale = Math.max(0.5, Math.min(1.9, Number(raw.fontScale)));
+    }
+    // r74 · 歌词岛字号档位（0.8–1.9）
+    if (Number.isFinite(Number(raw.islandFontScale))) {
+      prefs.islandFontScale = Math.max(0.8, Math.min(1.9, Number(raw.islandFontScale)));
+    }
+    if (typeof raw.material === "string" && MATERIALS.includes(raw.material)) {
+      prefs.material = raw.material;
+    }
+    if (Number.isFinite(Number(raw.materialOpacity))) {
+      prefs.materialOpacity = Math.max(0.15, Math.min(0.92, Number(raw.materialOpacity)));
+    }
+    if (typeof raw.yieldToFullscreen === "boolean") prefs.yieldToFullscreen = raw.yieldToFullscreen;
+    if (typeof raw.yielded === "boolean") prefs.yielded = raw.yielded;
+    if (typeof raw.probeAvailable === "boolean") prefs.probeAvailable = raw.probeAvailable;
+    if (raw.lineMode === "single" || raw.lineMode === "double") prefs.lineMode = raw.lineMode;
+    if (raw.surfaceStyle === "desktop" || raw.surfaceStyle === "island") {
+      prefs.surfaceStyle = raw.surfaceStyle;
+    }
+    const styleChanged = wasStyle !== prefs.surfaceStyle;
+    document.body.dataset.yielded = prefs.yielded ? "true" : "false";
+    if (styleChanged) {
+      hovered = false;
+      cancelLeave();
+    }
+    applySurfaceKind();
+    applyMaterialToDom();
+    applySurfaceStyle();
+    if (wasLocked !== prefs.locked) {
+      hovered = false;
+      cancelLeave();
+    }
+    applyInteractionState();
+    if (wasLocked !== prefs.locked || wasLineMode !== prefs.lineMode || styleChanged) refreshProjection(true);
+  }
+
+  function setLocked(locked) {
+    const next = Boolean(locked);
+    if (next === prefs.locked) return;
+    prefs.locked = next;
+    hovered = false;
+    cancelLeave();
+    applyInteractionState();
+    // 交互变化时 YAQMC 用 key={settings.interaction} 重挂载整块表面：这里让
+    // contentSig 失配后重建内容，当前句的入场动画也跟着重放。
+    refreshProjection(true);
+    postToHost({ type: "desklyrics", action: "lock", value: prefs.locked });
   }
 
   function setMaterial(material) {
@@ -858,11 +1093,6 @@
     prefs.hasBackground = next === "solid";
     applyMaterialToDom();
     postToHost({ type: "desklyrics", action: "material", value: next });
-  }
-
-  function cycleMaterial() {
-    const index = MATERIALS.indexOf(prefs.material);
-    setMaterial(MATERIALS[(index + 1) % MATERIALS.length]);
   }
 
   function changeMaterialOpacity(delta) {
@@ -878,89 +1108,274 @@
     postToHost({ type: "desklyrics", action: "yield-fullscreen", value: prefs.yieldToFullscreen });
   }
 
-  function buildMenu() {
-    const materialLabel = MATERIAL_LABELS[prefs.material] || prefs.material;
-    const items = [
-      { label: `字号 ${Math.round(prefs.fontScale * 100)}%　＋`, action: () => changeFontScale(0.08) },
-      { label: `字号 ${Math.round(prefs.fontScale * 100)}%　－`, action: () => changeFontScale(-0.08) },
-      { label: `材质：${materialLabel}　▸`, action: cycleMaterial },
-    ];
-    // 只有 solid（页面自己在画板）与 blur/acrylic（系统合成）才谈得上浓淡；
-    // none 档不显示这两项，免得出现点了没反应的菜单项。
-    if (prefs.material !== "none") {
-      items.push(
-        { label: `不透明度 ${Math.round(prefs.materialOpacity * 100)}%　＋`, action: () => changeMaterialOpacity(0.08) },
-        { label: `不透明度 ${Math.round(prefs.materialOpacity * 100)}%　－`, action: () => changeMaterialOpacity(-0.08) }
-      );
-    }
-    items.push(
-      { label: `全屏时让位：${prefs.yieldToFullscreen ? "开" : "关"}`, action: toggleYield },
-      { label: "锁定（鼠标穿透）", action: () => setLocked(true) },
-      { label: "隐藏桌面歌词", action: () => postToHost({ type: "desklyrics", action: "hide" }) },
-      { label: "打开主窗口", action: () => postToHost({ type: "desklyrics", action: "open-main" }) }
-    );
-    menu.replaceChildren(
-      ...items.map((item) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "menu-item";
-        button.textContent = item.label;
-        button.addEventListener("click", () => {
-          closeMenu();
-          item.action();
-        });
-        return button;
-      })
-    );
+  function setLineMode(mode) {
+    const next = mode === "single" ? "single" : "double";
+    if (next === prefs.lineMode) return;
+    prefs.lineMode = next;
+    postToHost({ type: "desklyrics", action: "line-mode", value: next });
+    // 单行 / 双行的字号预算不同：先按新模式重算基准字号再重建内容
+    applySurfaceStyle();
+    refreshProjection(true);
   }
 
-  panel.addEventListener("contextmenu", (event) => {
+  /* ============================================================
+     r72 · 歌词岛渲染（YAQMC IslandSurface 风格）
+     ------------------------------------------------------------
+     数据与桌面样式同源：当前句 / 下一句 / 译文来自 surfaceProjection，
+     歌名 / 艺人 / 封面来自 playback.current；进度条用「锚点 + 本地时钟」
+     每 250ms 写一次 --island-progress（YAQMC 岛默认 250ms 刷新）。
+     ============================================================ */
+
+  function setIslandText(node, text) {
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+
+  function setIslandOptionalText(node, text) {
+    if (!node) return;
+    setIslandText(node, text);
+    node.hidden = !text;
+  }
+
+  /** 与 cinema.js 的 coverUrlFor 同一套规则：https 封面走 /api/cover 代理，
+   *  没自带封面时按 平台+id（+歌名/歌手）走 /api/cover/by-song 反查；
+   *  r79 · 都没有（或 bilibili 没封面）→ 用控制台设置的自定义默认专辑封面。 */
+  function islandCoverUrl(item) {
+    if (!item) return "";
+    let url = "";
+    if (item.type !== "bilibili") {
+      let value = String(item.coverUrl || item.cover || item.picUrl || item.img || "").trim();
+      if (value.startsWith("//")) value = `https:${value}`;
+      value = value.replace(/^http:/, "https:");
+      if (value.startsWith("/api/cover?")) {
+        url = value;
+      } else if (value) {
+        try {
+          const parsed = new URL(value);
+          if (parsed.protocol === "https:") url = `/api/cover?url=${encodeURIComponent(parsed.toString())}`;
+        } catch {}
+      }
+      if (!url) {
+        const source = String(item.sourceKey || "").toLowerCase();
+        const id = String(item.id || "").trim();
+        if (["wy", "kw", "kg", "tx", "mg"].includes(source) && /^[\w-]{1,64}$/.test(id)) {
+          const title = encodeURIComponent(item.fallbackTitle || item.title || item.name || "");
+          const artist = encodeURIComponent(item.fallbackArtist || item.artist || item.singer || "");
+          url = `/api/cover/by-song?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&title=${title}&artist=${artist}`;
+        }
+      }
+    }
+    // r79 · 没有封面 → 控制台设置的自定义默认专辑封面（没设置时为空串 → 保持隐藏）
+    return url || String(playback.defaultCoverUrl || "");
+  }
+
+  let islandTickTimer = 0;
+  let islandCoverKey = "\u0000";
+
+  function updateIslandCover(item) {
+    if (!island) return;
+    const url = islandCoverUrl(item);
+    if (url === islandCoverKey) return;
+    islandCoverKey = url;
+    for (const img of island.querySelectorAll("img[data-island-cover]")) {
+      if (!url) {
+        img.hidden = true;
+        img.removeAttribute("src");
+        delete img.dataset.srcKey;
+        continue;
+      }
+      img.dataset.srcKey = url;
+      img.hidden = true; // r78 · 加载成功再露出来；失败保持隐藏（不再有封面兜底图标）
+      img.onload = () => {
+        if (img.dataset.srcKey === url) img.hidden = false;
+      };
+      img.onerror = () => {
+        if (img.dataset.srcKey === url) img.hidden = true;
+      };
+      img.src = url;
+    }
+  }
+
+  function islandProgressRatio() {
+    if (!playback.current) return 0;
+    const duration = Number(playback.duration) || 0;
+    if (!(duration > 0)) return 0;
+    return Math.max(0, Math.min(1, positionNow() / duration));
+  }
+
+  function tickIslandProgress() {
+    if (!island || !isIslandMode()) return;
+    island.style.setProperty("--island-progress", `${(islandProgressRatio() * 100).toFixed(2)}%`);
+  }
+
+  function updateIsland() {
+    if (!island || !isIslandMode()) return;
+    const pb = playback.current || null;
+    const cur = surfaceProjection.current;
+    const nxt = surfaceProjection.next;
+    // r78 · 没歌 / 暂无歌词时折叠句与歌手行留空，不再显示占位文案
+    const lineText = cur ? cur.text : "";
+    const subText =
+      cur && shouldShowLyricSecondary("auto", cur.translation, cur.text, "translation")
+        ? cur.translation
+        : "";
+    const nextText = cur && nxt && nxt !== cur ? nxt.text : "";
+    setIslandText(islandLineCollapsed, lineText);
+    setIslandText(islandLineExpanded, cur ? cur.text : "");
+    setIslandOptionalText(islandSub, subText);
+    setIslandOptionalText(islandNext, nextText);
+    setIslandText(islandTitle, pb ? String(pb.title || "未知歌曲") : "一起听");
+    setIslandText(islandArtist, pb ? String(pb.artist || "未知歌手") : "");
+    updateIslandCover(pb);
+    tickIslandProgress();
+    // r79 · 换句后按新文字量一遍行宽，长句自动缩字号 / 折两行（短句 fit=1 不变）
+    scheduleIslandFit(false);
+  }
+
+  /* ---------- r79 · 歌词岛长句自适应（fitIslandLines） ----------
+     问题：歌词岛主句 24px、单行 nowrap + ellipsis，稍长一点（如长英文句）就被截成
+     「Oh, shake it, shake it, baby (…」，用户看不到完整歌词。
+     做法与桌面样式的 fitSurfaceLines 同思路，只写 CSS 变量、不换行不裁字（极端长句除外）：
+       1. 清掉上一轮的 fit 变量与折行标记，量「自然宽」：scrollWidth > clientWidth 才需要缩；
+       2. 文本宽度与字号近似线性 → 直接写比例 avail/need × 0.992：
+          主句 --island-line-fit（最低 0.5，即 12px 档位 100% 时）、
+          译文 --island-sub-fit / 下一句 --island-next-fit（最低 0.62）；
+       3. 主句缩到 0.5 仍放不下（超长句）→ 挂 .is-island-wrap 折成两行，并按「每行
+          ceil(字数/2) 个字」重新给出两行能放下的更大字号（下限 0.42）；两行还放不下
+          的极端长句才由 CSS line-clamp 出省略号兜底。
+     触发时机：updateIsland 换句、applySurfaceStyle（档位/样式切换）、窗口 resize；
+     短句 fit 恒为 1 → r74 的 24/15/14px 与 133%→31.92px 观感不变。 */
+  const ISLAND_LINE_FIT_MIN = 0.5;
+  const ISLAND_LINE_WRAP_MIN = 0.42;
+  const ISLAND_SECONDARY_FIT_MIN = 0.62;
+  let islandFitSig = "";
+  let islandFitRaf = 0;
+
+  function islandFitSignature() {
+    const textOf = (node) => (node ? `${node.hidden ? "0" : "1"}:${node.textContent}` : "");
+    return [
+      textOf(islandLineCollapsed),
+      textOf(islandLineExpanded),
+      textOf(islandSub),
+      textOf(islandNext),
+    ].join("\u0000");
+  }
+
+  function scheduleIslandFit(force) {
+    if (!island || !isIslandMode()) return;
+    const sig = islandFitSignature();
+    if (!force && sig === islandFitSig) return;
+    islandFitSig = sig;
+    if (islandFitRaf) return;
+    islandFitRaf = requestAnimationFrame(() => {
+      islandFitRaf = 0;
+      try {
+        fitIslandLines();
+      } catch {}
+    });
+  }
+
+  function fitIslandLines() {
+    if (!island || !isIslandMode()) return;
+    const entries = [
+      { node: islandLineCollapsed, prop: "--island-line-fit", primary: true },
+      { node: islandLineExpanded, prop: "--island-line-fit", primary: true },
+      { node: islandSub, prop: "--island-sub-fit", primary: false },
+      { node: islandNext, prop: "--island-next-fit", primary: false },
+    ];
+    // 先清掉上一轮写的 fit / 折行标记，再量「自然宽度」
+    for (const entry of entries) {
+      const node = entry.node;
+      if (!node) continue;
+      node.style.removeProperty(entry.prop);
+      if (entry.primary) node.classList.remove("is-island-wrap");
+    }
+    for (const entry of entries) {
+      const node = entry.node;
+      if (!node || node.hidden || !node.textContent) continue;
+      // display:none（桌面样式下 island 隐藏）时 clientWidth=0，直接跳过
+      const avail = node.clientWidth;
+      const need = node.scrollWidth;
+      if (!(avail > 0) || !(need > avail + 0.5)) continue;
+      const raw = (avail / need) * 0.992;
+      if (raw >= 1) continue;
+      if (!entry.primary) {
+        node.style.setProperty(entry.prop, Math.max(ISLAND_SECONDARY_FIT_MIN, raw).toFixed(4));
+        continue;
+      }
+      if (raw >= ISLAND_LINE_FIT_MIN) {
+        node.style.setProperty(entry.prop, raw.toFixed(4));
+        continue;
+      }
+      // 单行缩到下限还放不下：折两行，按「每行 ceil(字数/2) 个字」反推两行能放下的更大字号
+      const len = Math.max(1, Array.from(node.textContent).length);
+      const perLine = Math.ceil(len / 2);
+      const twoLine = Math.min(1, (avail * 0.985 * perLine) / (need * len));
+      node.style.setProperty(entry.prop, Math.max(ISLAND_LINE_WRAP_MIN, twoLine).toFixed(4));
+      node.classList.add("is-island-wrap");
+    }
+  }
+
+  /* ---------- 拖拽 / 缩放（一起听协议；控制条把手走原生 app-region） ---------- */
+
+  let pointer = null;
+
+  function beginPointer(event, mode) {
+    if (event.button !== 0) return;
+    if (!interactive()) return;
+    pointer = { mode, id: event.pointerId };
+    try {
+      surface.setPointerCapture(event.pointerId);
+    } catch {}
+    postToHost({ type: "desklyrics", action: mode === "drag" ? "drag-begin" : "resize-begin" });
     event.preventDefault();
-    if (prefs.locked) return;
-    buildMenu();
-    menu.hidden = false;
-    // 菜单跟着光标走，但夹在窗口内，别被裁掉。
-    const rect = menu.getBoundingClientRect();
-    const x = Math.min(event.clientX, Math.max(0, window.innerWidth - rect.width - 4));
-    const y = Math.min(event.clientY, Math.max(0, window.innerHeight - rect.height - 4));
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
+  }
+
+  surface.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !interactive()) return;
+    if (event.target.closest("button")) return;
+    // 把手是 .yaqmc-drag（原生拖拽），不在这里重复处理。
+    if (event.target.closest(".lyrics-surface__drag")) return;
+    if (event.target.closest("#resizeGrip")) return;
+    beginPointer(event, "drag");
   });
 
-  document.addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !menu.contains(event.target)) closeMenu();
+  if (resizeGrip) {
+    resizeGrip.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      beginPointer(event, "resize");
+    });
+  }
+
+  surface.addEventListener("pointermove", (event) => {
+    if (!pointer || event.pointerId !== pointer.id) return;
+    const dx = Number(event.movementX) || 0;
+    const dy = Number(event.movementY) || 0;
+    if (!dx && !dy) return;
+    postToHost({
+      type: "desklyrics",
+      action: pointer.mode === "drag" ? "drag-move" : "resize-move",
+      dx,
+      dy,
+    });
   });
-  window.addEventListener("blur", closeMenu);
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeMenu();
-  });
+
+  function endPointer(event) {
+    if (!pointer) return;
+    if (event.pointerId !== undefined && event.pointerId !== pointer.id) return;
+    const mode = pointer.mode;
+    pointer = null;
+    try {
+      surface.releasePointerCapture(event.pointerId);
+    } catch {}
+    postToHost({ type: "desklyrics", action: mode === "drag" ? "drag-end" : "resize-end" });
+  }
+
+  surface.addEventListener("pointerup", endPointer);
+  surface.addEventListener("pointercancel", endPointer);
+
+  // r78 · 右键菜单已取消（歌词岛 / 桌面歌词共用这一页，两套样式都不再弹菜单、也不再监听右键）。
 
   /* ---------- 宿主消息 ---------- */
-
-  function applyPrefs(raw) {
-    if (!raw || typeof raw !== "object") return;
-    if (typeof raw.locked === "boolean") prefs.locked = raw.locked;
-    if (typeof raw.hasBackground === "boolean") prefs.hasBackground = raw.hasBackground;
-    if (Number.isFinite(Number(raw.fontScale))) {
-      prefs.fontScale = Math.max(0.5, Math.min(1.9, Number(raw.fontScale)));
-    }
-    if (typeof raw.material === "string" && MATERIALS.includes(raw.material)) {
-      prefs.material = raw.material;
-    }
-    if (Number.isFinite(Number(raw.materialOpacity))) {
-      prefs.materialOpacity = Math.max(0.15, Math.min(0.92, Number(raw.materialOpacity)));
-    }
-    if (typeof raw.yieldToFullscreen === "boolean") prefs.yieldToFullscreen = raw.yieldToFullscreen;
-    if (typeof raw.yielded === "boolean") prefs.yielded = raw.yielded;
-    if (typeof raw.probeAvailable === "boolean") prefs.probeAvailable = raw.probeAvailable;
-    document.body.dataset.locked = prefs.locked ? "true" : "false";
-    // 让位状态也挂到 DOM 上：让位时说明有全屏应用压着，面板可以自动淡一点，
-    // 不去跟游戏抢视觉（这不是隐藏，只是降低存在感）。
-    document.body.dataset.yielded = prefs.yielded ? "true" : "false";
-    applyMaterialToDom();
-    measure();
-    fitAllRows();
-  }
 
   function handleHostMessage(event) {
     let message = event && event.data;
@@ -994,12 +1409,15 @@
 
   let events = null;
 
-  async function bootstrap() {
+  async function fetchState() {
     try {
       const response = await fetch("/api/state", { cache: "no-store" });
       if (response.ok) applyState(await response.json());
     } catch {}
+  }
 
+  async function bootstrap() {
+    await fetchState();
     try {
       events = new EventSource("/api/events");
       events.addEventListener("state", (event) => {
@@ -1007,12 +1425,13 @@
           applyState(JSON.parse(event.data));
         } catch {}
       });
-      // EventSource 会自动重连，但断线期间歌词会停在旧曲目且没有任何提示。
-      // 重连成功时主动补一次 /api/state，保证曲目和进度立刻追上。
+      // EventSource 会自动重连；重连成功时主动补一次 /api/state，保证曲目和进度立刻追上。
       events.addEventListener("open", () => {
         fetch("/api/state", { cache: "no-store" })
           .then((r) => (r.ok ? r.json() : null))
-          .then((next) => { if (next) applyState(next); })
+          .then((next) => {
+            if (next) applyState(next);
+          })
           .catch(() => {});
       });
     } catch {
@@ -1020,102 +1439,180 @@
     }
   }
 
-  /* ---------- 尺寸变化 ---------- */
-
-  let resizePending = 0;
-  function onResize() {
-    if (resizePending) return;
-    resizePending = window.requestAnimationFrame(() => {
-      resizePending = 0;
-      measure();
-      // 行高变了必须重算每行的 --fit，否则拉窄窗口后长句仍按旧宽度缩放被裁。
-      // 纯进度帧不会重建 DOM，只改 sig 是不够的。
-      if (typeof fitAllRows === "function") fitAllRows();
-      track.dataset.sig = "";
-      lastSignature = "";
-    });
-  }
-
-  window.addEventListener("resize", onResize);
   // 系统睡眠唤醒后单调时钟与服务端进度脱节：立刻重设锚点，避免歌词停在片尾。
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && playback.status === "playing") {
       playback.position = positionNow();
       playback.local = performance.now();
-      fetch("/api/state", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((next) => { if (next) applyState(next); })
-        .catch(() => {});
+      void fetchState();
     }
   });
-  if (typeof ResizeObserver === "function") {
-    try {
-      new ResizeObserver(onResize).observe(viewport);
-    } catch {}
-  }
 
   /* ---------- 启动 ---------- */
 
-  measure();
-  document.body.dataset.locked = "false";
-  document.body.dataset.material = prefs.material;
+  // 窗口拖大拖小（右下角手柄或主进程改尺寸）→ 重算字号并按新宽度重新收句子
+  window.addEventListener("resize", () => {
+    applySurfaceStyle();
+    if (isIslandMode()) tickIslandProgress();
+  });
+  mountIslandControls();
+  applySurfaceKind();
+  applySurfaceStyle();
+  applyMaterialToDom();
   document.body.dataset.yielded = "false";
-  renderPlaceholder("♫ 正在读取播放状态…");
+  applyInteractionState();
+  refreshProjection(true);
+  // r72 · 歌词岛进度条 250ms 刷新（YAQMC 岛默认；桌面样式下 tick 直接返回）
+  islandTickTimer = window.setInterval(tickIslandProgress, 250);
+  subscribeSurfaceVisualActive(() => {
+    refreshProjection(true);
+    scheduleBoundary();
+  });
   postToHost({ type: "desklyrics", action: "ready" });
   void bootstrap();
-  rafId = window.requestAnimationFrame(tick);
 
-  // 调试钩子：只在 desktop-lyrics.html?debug=1 时暴露。
-  // 桌面歌词的滚动/逐字问题很难靠肉眼定位，这里留一个能直接喂假状态、
-  // 直接拿当前帧的入口 —— 排查时不必去改服务端数据或真的放一首歌。
+  /* ---------- 调试钩子（仅 desktop-lyrics.html?debug=1） ---------- */
+
+  function debugState() {
+    const activeLine = content.querySelector('.lyrics-surface__line[data-active]');
+    const islandBox = island ? island.getBoundingClientRect() : null;
+    const islandImage = island ? island.querySelector("img[data-island-cover]") : null;
+    return {
+      interactionState: surface.dataset.interactionState,
+      locked: prefs.locked,
+      hovered,
+      lineMode: prefs.lineMode,
+      material: prefs.material,
+      background: surface.hasAttribute("data-presentation-background"),
+      fontScale: prefs.fontScale,
+      islandFontScale: prefs.islandFontScale,
+      surfaceStyle: prefs.surfaceStyle,
+      island: island
+        ? {
+            hidden: island.hidden,
+            height: islandBox ? Math.round(islandBox.height) : 0,
+            top: islandBox ? Math.round(islandBox.top) : 0,
+            left: islandBox ? Math.round(islandBox.left) : 0,
+            width: islandBox ? Math.round(islandBox.width) : 0,
+            line: islandLineCollapsed ? islandLineCollapsed.textContent : "",
+            lineExpanded: islandLineExpanded ? islandLineExpanded.textContent : "",
+            lineFit: islandLineCollapsed ? islandLineCollapsed.style.getPropertyValue("--island-line-fit") : "",
+            lineExpFit: islandLineExpanded ? islandLineExpanded.style.getPropertyValue("--island-line-fit") : "",
+            lineWrap: islandLineCollapsed ? islandLineCollapsed.classList.contains("is-island-wrap") : false,
+            lineExpWrap: islandLineExpanded ? islandLineExpanded.classList.contains("is-island-wrap") : false,
+            subFit: islandSub ? islandSub.style.getPropertyValue("--island-sub-fit") : "",
+            nextFit: islandNext ? islandNext.style.getPropertyValue("--island-next-fit") : "",
+            sub: islandSub && !islandSub.hidden ? islandSub.textContent : "",
+            next: islandNext && !islandNext.hidden ? islandNext.textContent : "",
+            title: islandTitle ? islandTitle.textContent : "",
+            artist: islandArtist ? islandArtist.textContent : "",
+            progress: island ? island.style.getPropertyValue("--island-progress") : "",
+            controls: islandControls ? islandControls.querySelectorAll("button").length : 0,
+            toggleLabel: islandControls ? islandControls.querySelector('[data-action="toggle"]')?.getAttribute("aria-label") || "" : "",
+            coverSrc: islandImage ? islandImage.getAttribute("src") || "" : "",
+            coverVisible: islandImage ? !islandImage.hidden : false,
+          }
+        : null,
+      current: surfaceProjection.current ? surfaceProjection.current.text : null,
+      next: surfaceProjection.next ? surfaceProjection.next.text : null,
+      wordIndex: surfaceProjection.wordIndex,
+      lines: content.querySelectorAll(".lyrics-surface__line").length,
+      activeText: activeLine ? activeLine.textContent : "",
+      controls: document.querySelectorAll(".lyrics-surface__controls").length,
+      words: wordNodes.map((item) => ({
+        text: item.word.text,
+        state: item.node.dataset.state,
+        progress: item.node.style.getPropertyValue("--word-progress"),
+        transition: item.node.style.transition,
+      })),
+    };
+  }
+
   if (/[?&]debug=1\b/.test(location.search)) {
     window.__lgDebug = {
-      getLines: () => lines,
+      getLines: () => (surfaceDocument ? surfaceDocument.lines : []),
       setLines: (next) => {
-        lines = Array.isArray(next) ? next : [];
+        assignDocument(buildDocument(Array.isArray(next) ? next : [], "debug"));
         lyricKey = "debug";
+        refreshProjection(true);
+        scheduleBoundary();
+        return debugState();
       },
+      getDocument: () => surfaceDocument,
+      getProjection: () => ({
+        current: surfaceProjection.current,
+        next: surfaceProjection.next,
+        wordIndex: surfaceProjection.wordIndex,
+        positionMs: estimatedPositionMs(),
+      }),
       getPlayback: () => ({ ...playback }),
-      setPlayback: (patch) => Object.assign(playback, patch || {}, { local: performance.now() }),
-      applyState,
-      buildFrame: (position) => buildFrame(typeof position === "number" ? position : positionNow()),
-      pushFrame: (frame) => coordinator && coordinator.push(frame),
-      paintScan,
-      // 流光调试：喂一行带逐字时间轴的假歌词，冻结在 position 画一遍。
-      debugFlux: (text, position) => {
-        const pos = Number.isFinite(Number(position)) ? Number(position) : 1.2;
-        const dur = 6;
-        const words = Array.from(String(text)).map((ch, i) => ({
-          text: ch,
-          start: i * (dur / String(text).length),
-          end: (i + 1) * (dur / String(text).length),
-        }));
-        lines = [{ text, time: 0, end: dur, words }];
-        lyricKey = "debug-flux";
-        playback.current = { sourceKey: "debug", title: text };
-        playback.status = "playing";
-        playback.position = pos;
-        playback.duration = dur;
-        playback.local = performance.now();
-        lastSignature = "";
-        const frame = buildFrame(pos);
-        coordinator && coordinator.reset(frame);
-        const row = track.children[0];
-        if (row && row.__fluxNodes) { fluxAdopt(row, 0); paintFlux(pos); }
-        return row ? { chars: row.__fluxNodes ? row.__fluxNodes.length : 0, isFlux: Boolean(row.__fluxNodes) } : null;
+      setPlayback: (patch) => {
+        Object.assign(playback, patch || {}, { local: performance.now() });
+        refreshProjection(true);
+        scheduleBoundary();
+        return debugState();
       },
-      debugPaintFlux: (position) => paintFlux(position),
-      getFrame: () => (coordinator ? coordinator.getFrame() : null),
-      getPrefs: () => ({ ...prefs }),
+      applyState,
       applyPrefs,
+      getPrefs: () => ({ ...prefs }),
+      getState: debugState,
+      setLocked,
+      setLineMode,
+      setSurfaceStyle: (style) => {
+        applyPrefs({ surfaceStyle: style === "island" ? "island" : "desktop" });
+        return debugState();
+      },
       setMaterial,
       changeMaterialOpacity,
       toggleYield,
+      // 喂一行带逐字时间轴的假歌词，停在 position 秒（调试用，不经过服务端）。
+      debugWords: (text, position, opts) => {
+        const str = String(text || "");
+        const pos = Number.isFinite(Number(position)) ? Number(position) : 1.2;
+        const dur = (opts && Number(opts.duration)) || 6;
+        const step = dur / Math.max(1, str.length);
+        const raw = [
+          {
+            text: str,
+            time: 0,
+            end: dur,
+            words: Array.from(str).map((ch, i) => ({ text: ch, start: i * step, end: (i + 1) * step })),
+            trans: (opts && opts.trans) || "",
+            credit: false,
+          },
+        ];
+        const nextText = (opts && opts.next) || "";
+        if (nextText) {
+          const nextStep = 4 / Math.max(1, nextText.length);
+          raw.push({
+            text: nextText,
+            time: dur,
+            end: dur + 4,
+            words: Array.from(nextText).map((ch, i) => ({ text: ch, start: dur + i * nextStep, end: dur + (i + 1) * nextStep })),
+            trans: (opts && opts.nextTrans) || "",
+            credit: false,
+          });
+        }
+        assignDocument(buildDocument(raw, "debug"));
+        lyricKey = "debug";
+        stateLoaded = true;
+        playback.current = { type: "music", sourceKey: "debug", title: str };
+        playback.status = "playing";
+        playback.position = pos;
+        playback.duration = dur + 4;
+        playback.local = performance.now();
+        refreshProjection(true);
+        scheduleBoundary();
+        return debugState();
+      },
     };
   }
 
   window.addEventListener("beforeunload", () => {
-    if (rafId) window.cancelAnimationFrame(rafId);
+    if (boundaryTimer) window.clearTimeout(boundaryTimer);
+    if (islandTickTimer) window.clearInterval(islandTickTimer);
+    cancelLeave();
+    cancelWordAnimations();
     if (events) {
       try {
         events.close();

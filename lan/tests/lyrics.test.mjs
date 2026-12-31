@@ -325,3 +325,45 @@ test("mergeTranslation 把译文传播给重复出现的同文行", () => {
   mergeTranslation(lines, "[00:01.00]与你重逢之时");
   assert.deepEqual(lines.map((line) => line.trans), ["与你重逢之时", "与你重逢之时", "与你重逢之时"]);
 });
+
+/* ---------------- 标题行误杀 / YRC 括号截断 ---------------- */
+
+test("标题行：歌名后只跟空白的是歌词，加短横/间隔号才当标题行过滤", () => {
+  const parsed = parseLrc([
+    "[00:00.00]后来",
+    "[00:01.00]后来 我总算学会了如何去爱",
+    "[00:05.00]后来 - 刘若英",
+    "[00:06.00]后来·刘若英",
+    "[00:07.00]后来—刘若英",
+  ].join("\n"), "后来");
+  // 「后来」这句歌词以歌名开头、后面是空格，修复前整句被当标题删掉
+  assert.deepEqual(parsed.lines.map((line) => line.text), ["后来", "后来 我总算学会了如何去爱"]);
+  // yrc 轨按同一规则判断标题行
+  const yrc = parseYrc("[1000,2000](1000,500,0)后来(1500,300,0) 我(1800,500,0)总算", "后来");
+  assert.equal(yrc.lines.length, 1);
+  assert.equal(yrc.lines[0].text, "后来 我总算");
+});
+
+test("yrc：歌词里的普通括号 (Yeah)、[音效] 不再被截断吞掉", () => {
+  const yrc = parseYrc("[10000,3000](10000,500,0)Say(10500,300,0) (Yeah)(11000,400,0)[音效](12000,500,0)Go", "");
+  assert.equal(yrc.lines.length, 1);
+  const line = yrc.lines[0];
+  assert.equal(line.text, "Say (Yeah)[音效]Go");
+  assert.deepEqual(line.words.map((word) => word.text), ["Say", " (Yeah)", "[音效]", "Go"]);
+  assert.equal(line.words[0].start, 10);
+  assert.equal(line.words[1].start, 10.5);
+  assert.equal(line.words[3].start, 12);
+  assert.equal(line.words[3].end, 12.5);
+});
+
+test("增强 LRC：第一个字标签之前的文字并入逐字行，不再丢失", () => {
+  const parsed = parseLrc("[00:10.00]Hello <00:10.50>world <00:11.00>again", "");
+  assert.equal(parsed.lines.length, 1);
+  const line = parsed.lines[0];
+  assert.equal(line.text, "Hello world again");
+  assert.deepEqual(line.words.map((word) => word.text), ["Hello ", "world ", "again"]);
+  assert.equal(line.words[0].start, 10);
+  assert.equal(line.words[0].end, 10.5);
+  assert.equal(line.words[1].start, 10.5);
+  assert.equal(line.words[2].start, 11);
+});
