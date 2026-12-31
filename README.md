@@ -1,11 +1,12 @@
-# 一起听 · 局域网点歌房
+<img width="1440" height="900" alt="image" src="https://github.com/user-attachments/assets/cfa47737-78b6-4795-8815-7478d482d89c" /># 一起听 · 局域网点歌房
 
 一台 Windows 电脑当播放主机（接音响），同网段的手机扫码点歌，大屏显示逐字歌词。
 
 不用登录账号、不依赖任何云服务，全部跑在局域网里。后端零 npm 依赖
 （Node 内置模块 + `node:sqlite`），前端纯原生 JS，没有框架也没有构建步骤。
 
-![发现音乐](screenshots/discover-light.jpg)
+![发现音乐]<img width="1440" height="900" alt="image" src="https://github.com/user-attachments/assets/2af51eaf-64c5-4d43-915b-9c34c82338c5" />
+
 
 ---
 
